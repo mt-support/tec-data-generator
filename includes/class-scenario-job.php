@@ -89,6 +89,8 @@ class Scenario_Job {
 			'with_organizers'=> $with_organizers,
 			'date_start'     => $date_start,
 			'date_end'       => $date_end,
+			// Later chunks run in Action Scheduler with no logged-in user; they author records as this user.
+			'user_id'        => get_current_user_id(),
 			'done'           => 0,
 			'post_ids'       => [],
 			'ticket_total'   => 0,
@@ -129,6 +131,10 @@ class Scenario_Job {
 			$chunk     = min( self::CHUNK_SIZE, $remaining );
 
 			if ( $chunk > 0 ) {
+				if ( ! get_current_user_id() && ! empty( $job['user_id'] ) && get_userdata( (int) $job['user_id'] ) ) {
+					wp_set_current_user( (int) $job['user_id'] );
+				}
+
 				$generator = new Generator( $job['run_id'] );
 				$result    = $generator->generate_batch( $chunk, $job['done'], [
 					'min_attendees'      => $job['min_attendees'],

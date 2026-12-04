@@ -69,6 +69,40 @@ class Generator {
 
 	public function __construct( string $run_id ) {
 		$this->run_id = $run_id;
+
+		self::ensure_author();
+	}
+
+	/**
+	 * Makes sure generated records have an author, as records made in wp-admin always do.
+	 *
+	 * Without a logged-in user (WP-CLI without `--user`, Action Scheduler, cron) WordPress saves
+	 * `post_author` 0, which no UI-made record has. In that case the first administrator becomes
+	 * the current user for the rest of the request.
+	 *
+	 * @return int The administrator's ID when it switched to one, 0 when a user was already set
+	 *             (or the site has no administrator).
+	 */
+	public static function ensure_author(): int {
+		if ( get_current_user_id() ) {
+			return 0;
+		}
+
+		$admins = get_users( [
+			'role'    => 'administrator',
+			'orderby' => 'ID',
+			'order'   => 'ASC',
+			'number'  => 1,
+			'fields'  => 'ID',
+		] );
+
+		if ( empty( $admins ) ) {
+			return 0;
+		}
+
+		wp_set_current_user( (int) $admins[0] );
+
+		return (int) $admins[0];
 	}
 
 	/**
@@ -811,6 +845,10 @@ class Generator {
 	 * Creates a plain single (non-recurring, non-virtual) `tribe_events` post via
 	 * The Events Calendar's own repository ORM, so it has valid start/end dates and
 	 * behaves like a real event on the front end.
+	 *
+	 * The extra arguments and the steps after `create()` fill in what the event editor saves
+	 * and the repository doesn't: an empty event website, the map settings of the chosen
+	 * editor, the ticket settings and, on sites set to a UTC offset, the site's time zone.
 	 */
 	private function create_single_event( int $seq, int $venue_id = 0, int $organizer_id = 0 ): int {
 		if ( ! function_exists( 'tribe_events' ) ) {
@@ -832,7 +870,15 @@ class Generator {
 			'start_date' => $start->format( 'Y-m-d H:i:s' ),
 			'end_date'   => $end->format( 'Y-m-d H:i:s' ),
 			'content'    => $this->container_content( $plain, $title, true, $venue_id, $organizer_id ),
+			// Both editors save the (empty) Event Website field.
+			'url'        => '',
 		];
+
+		if ( 'block' === $this->current_editor() ) {
+			// The block editor never turns these on: the Venue block's own attributes control the map.
+			$args['show_map']      = false;
+			$args['show_map_link'] = false;
+		}
 
 		if ( $venue_id ) {
 			$args['venue'] = $venue_id;
@@ -842,17 +888,112 @@ class Generator {
 			$args['organizer'] = $organizer_id;
 		}
 
-		$event = tribe_events()->set_args( $args )->create();
+		$event = $this->as_editor(
+			static function () use ( $args ) {
+				return tribe_events()->set_args( $args )->create();
+			}
+		);
 
 		$post_id = $event instanceof \WP_Post ? $event->ID : 0;
 
 		if ( $post_id ) {
+			$this->match_site_utc_offset( $post_id );
+			$this->save_ticket_settings( $post_id );
 			$this->tag_generated( $post_id, 'event' );
 			update_post_meta( $post_id, Data::EVENT_TYPE_META_KEY, 'single' );
 			update_post_meta( $post_id, Data::EDITOR_META_KEY, $this->options['editor'] ?? 'classic' );
 		}
 
 		return $post_id;
+	}
+
+	/**
+	 * The editor this run generates for (`classic` or `block`).
+	 */
+	private function current_editor(): string {
+		return 'block' === ( $this->options['editor'] ?? 'classic' ) ? 'block' : 'classic';
+	}
+
+	/**
+	 * Runs $callback as if the run's editor were the one the site loads for events.
+	 *
+	 * Event Tickets saves some event settings differently per editor (on `save_post` and in
+	 * `save_form_settings()`), based on `Tribe__Editor::should_load_blocks()`. Without this, a
+	 * block run on a site set to the classic editor (or the other way round) would get the other
+	 * editor's settings. The priority beats The Events Calendar's own filter (100).
+	 *
+	 * @return mixed What $callback returns.
+	 */
+	private function as_editor( callable $callback ) {
+		$force = 'block' === $this->current_editor() ? '__return_true' : '__return_false';
+
+		add_filter( 'tribe_editor_should_load_blocks', $force, PHP_INT_MAX );
+
+		try {
+			return $callback();
+		} finally {
+			remove_filter( 'tribe_editor_should_load_blocks', $force, PHP_INT_MAX );
+		}
+	}
+
+	/**
+	 * On a site whose time zone is a UTC offset (Settings > General > "UTC+2"), both event editors
+	 * store that offset as the event's time zone. TEC's repository stores a guessed region instead
+	 * ("UTC+2" becomes "Europe/Helsinki", "UTC+0" becomes "UTC"). The UTC dates are the same either
+	 * way, since the editor's save converts through the same guess, so only the time zone name and
+	 * abbreviation are put back, then the event's custom tables row is refreshed.
+	 */
+	private function match_site_utc_offset( int $post_id ): void {
+		if ( ! class_exists( 'Tribe__Events__Timezones' ) ) {
+			return;
+		}
+
+		$site_timezone = \Tribe__Events__Timezones::wp_timezone_string();
+
+		if ( ! \Tribe__Events__Timezones::is_utc_offset( $site_timezone ) ) {
+			return;
+		}
+
+		if ( get_post_meta( $post_id, '_EventTimezone', true ) === $site_timezone ) {
+			return;
+		}
+
+		update_post_meta( $post_id, '_EventTimezone', $site_timezone );
+		update_post_meta( $post_id, '_EventTimezoneAbbr', $site_timezone );
+
+		if ( class_exists( '\TEC\Events\Custom_Tables\V1\Updates\Events' ) ) {
+			tribe( \TEC\Events\Custom_Tables\V1\Updates\Events::class )->update( $post_id );
+		}
+	}
+
+	/**
+	 * Saves the event's ticket settings the way the event editor does when it's saved: the default
+	 * ticket provider (the one the editor preselects) and, in the classic editor with Event Tickets
+	 * Plus, the "Show attendees list" setting, unticked. In the block editor, Event Tickets sets the
+	 * latter on `save_post` instead, from the content's blocks.
+	 */
+	private function save_ticket_settings( int $post_id ): void {
+		if ( ! function_exists( 'tribe' ) || ! class_exists( 'Tribe__Tickets__Tickets' ) ) {
+			return;
+		}
+
+		$provider = \Tribe__Tickets__Tickets::get_default_module();
+
+		if ( ! $provider ) {
+			return;
+		}
+
+		$settings = [ 'default_provider' => $provider ];
+
+		if ( 'block' !== $this->current_editor() ) {
+			$settings['show_attendees'] = '';
+		}
+
+		$this->as_editor(
+			static function () use ( $post_id, $settings ) {
+				return tribe( 'tickets.handler' )->save_form_settings( $post_id, $settings );
+			}
+		);
 	}
 
 	/**
@@ -941,30 +1082,45 @@ class Generator {
 	}
 
 	/**
-	 * Creates a `tribe_venues` post via The Events Calendar's own repository ORM.
+	 * Creates a `tribe_venue` post through The Events Calendar's venue API.
 	 */
 	private function create_venue( int $seq ): int {
-		if ( ! function_exists( 'tribe_venues' ) ) {
+		if ( ! class_exists( 'Tribe__Events__API' ) ) {
 			return 0;
 		}
 
 		$venue = Data::random_venue();
 
-		$post = tribe_venues()->set_args( [
-			'venue'        => $venue['name'],
-			'address'      => $venue['address'],
-			'city'         => $venue['city'],
-			'state'        => $venue['state'],
-			'country'      => $venue['country'],
-			'phone'        => $venue['phone'],
-			'website'      => $venue['website'],
-			'post_content' => $venue['description'],
-			'post_status'  => 'publish',
-		] )->create();
+		// The same call the venue editor's save ends in (`Tribe__Events__Main::save_venue_data()`
+		// → `Tribe__Events__API::createVenue()` → `Tribe__Events__Venue::create()`), with the
+		// same fields the form posts. Unlike the `tribe_venues()` repository, it turns the map
+		// and map link on by default, derives `_VenueStateProvince`, writes the empty Province
+		// and every other field the form sends, and fires `tribe_events_venue_created` (which
+		// Events Calendar Pro's Geo_Loc uses to store the geo address).
+		$post_id = \Tribe__Events__API::createVenue( [
+			'Venue'       => $venue['name'],
+			'Address'     => $venue['address'],
+			'City'        => $venue['city'],
+			'Country'     => $venue['country'],
+			'State'       => $venue['state'],
+			'Province'    => '',
+			'Zip'         => $venue['zip'],
+			'Phone'       => $venue['phone'],
+			'URL'         => $venue['website'],
+			'ShowMap'     => 'true',
+			'ShowMapLink' => 'true',
+		] );
 
-		$post_id = $post instanceof \WP_Post ? $post->ID : 0;
+		$post_id = is_numeric( $post_id ) ? (int) $post_id : 0;
 
 		if ( $post_id ) {
+			// The venue editor saves the description as the post content only. Passed to
+			// createVenue() as `Description`, it would also be saved as `_VenueDescription` meta.
+			wp_update_post( [
+				'ID'           => $post_id,
+				'post_content' => $venue['description'],
+			] );
+
 			$this->tag_generated( $post_id, 'venue' );
 		}
 

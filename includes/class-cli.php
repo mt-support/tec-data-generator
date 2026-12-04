@@ -83,7 +83,7 @@ class CLI {
 		$batch_size    = max( 1, (int) ( $assoc_args['batch-size'] ?? 100 ) );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'min_attendees'   => $min_attendees,
 			'max_attendees'   => $max_attendees,
@@ -171,7 +171,7 @@ class CLI {
 		$batch_size = max( 1, (int) ( $assoc_args['batch-size'] ?? 100 ) );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'ticket_type'     => 'none',
 			'container'       => $assoc_args['container'] ?? 'event',
@@ -302,7 +302,7 @@ class CLI {
 		$max_attendees = max( $min_attendees, (int) ( $assoc_args['max-attendees'] ?? 20 ) );
 		$ticket_type   = $assoc_args['ticket-type'] ?? 'rsvp';
 		$run_id        = Data::new_run_id();
-		$generator     = new Generator( $run_id );
+		$generator     = $this->make_generator( $run_id );
 
 		if ( 'paid' !== $ticket_type ) {
 			$this->log_rsvp_version();
@@ -440,7 +440,7 @@ class CLI {
 		$max_attendees      = max( $min_attendees, (int) ( $assoc_args['max-attendees'] ?? 20 ) );
 		$ticket_type        = $assoc_args['ticket-type'] ?? 'rsvp';
 		$run_id             = Data::new_run_id();
-		$generator          = new Generator( $run_id );
+		$generator          = $this->make_generator( $run_id );
 
 		$options = [
 			'min_attendees'    => $min_attendees,
@@ -558,7 +558,7 @@ class CLI {
 		\WP_CLI::log( "  orphan rate:              {$preset['orphan_min']}%-{$preset['orphan_max']}% -> {$orphan_rate}%" );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'min_attendees'      => $min_attendees,
 			'max_attendees'      => $max_attendees,
@@ -649,7 +649,7 @@ class CLI {
 		$this->log_rsvp_version();
 
 		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
+		$generator  = $this->make_generator( $run_id );
 		$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity, $options );
 
 		\WP_CLI::success( 'Added ' . count( $ticket_ids ) . " RSVP ticket(s) to event {$event_id} (run: {$run_id})." );
@@ -702,7 +702,7 @@ class CLI {
 		$options['shared_capacity'] = isset( $assoc_args['shared-capacity'] );
 
 		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
+		$generator  = $this->make_generator( $run_id );
 		$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity, $options );
 
 		if ( ! $ticket_ids ) {
@@ -743,7 +743,7 @@ class CLI {
 		$quantity = max( 1, (int) ( $assoc_args['quantity'] ?? 1 ) );
 
 		$run_id       = Data::new_run_id();
-		$generator    = new Generator( $run_id );
+		$generator    = $this->make_generator( $run_id );
 		$attendee_ids = $generator->add_attendees( $ticket_id, $quantity );
 
 		\WP_CLI::success( 'Added ' . count( $attendee_ids ) . " attendee(s) to ticket {$ticket_id} (run: {$run_id})." );
@@ -793,6 +793,20 @@ class CLI {
 		}
 
 		return $options;
+	}
+
+	/**
+	 * A Generator for this run, warning when there's no `--user` (the Generator then authors
+	 * records as the first administrator, see Generator::ensure_author()).
+	 */
+	private function make_generator( string $run_id ): Generator {
+		$admin_id = Generator::ensure_author();
+
+		if ( $admin_id ) {
+			\WP_CLI::warning( "No --user given: generated records are authored by the first administrator (user {$admin_id}). Pass --user=<id|login> to choose another author." );
+		}
+
+		return new Generator( $run_id );
 	}
 
 	/**

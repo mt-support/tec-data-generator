@@ -61,10 +61,12 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   never catches it and the CLI/AJAX request just dies. `Generator::add_attendees()`'s RSVP branch instead
   calls the private `create_single_attendee()` writer directly (the same `wp_insert_post()` path
   `generate_batch()` uses), sidestepping the ET API entirely.
-- **The `container`/`editor` generation options are presentation-only.** `container` (`mixed`/`event`/`page`)
+- **The `container`/`editor` generation options don't change how tickets are made.** `container` (`mixed`/`event`/`page`)
   only restricts which container post types `generate_batch()` creates (note: `generate-events` only accepts
-  `event`, not `page`, since Events have their own post type); `editor` (`classic`/`block`) only switches
-  container `post_content` between plain text and Gutenberg markup (tagged via `Data::EDITOR_META_KEY`).
+  `event`, not `page`, since Events have their own post type); `editor` (`classic`/`block`) switches
+  container `post_content` between plain text and Gutenberg markup (tagged via `Data::EDITOR_META_KEY`), and
+  the few event settings the two editors save differently (map toggles, the attendees-list setting; see
+  "Generated records must match records made in wp-admin" below).
   An unset editor resolves to `Plugin_Availability::default_editor()` — the editor TEC opens events in —
   because classic content opened in TEC's block editor gets a Venue block with no venue set, which reads as
   "venue not attached". So CLI `--editor` has no `default:` and AJAX falls back to `''`, never `classic`.
@@ -106,6 +108,27 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   `set_post_thumbnail()`. Pool attachments have no `post_parent`, so `Cleanup` removes them by their
   own `GENERATED_META_KEY` tag rather than by cascade. `FEATURED_IMAGE_KINDS` is the whitelist of post
   kinds that get one — don't add tickets/attendees back to it.
+- **Generated records must match records made in wp-admin** (fixed 2026-12-05; checked by diffing each
+  record's meta and custom-table rows against the same record made through the editor). A record that only
+  *looks* right can still behave differently, so when you touch a create path, create the same record in
+  the UI and compare:
+  - **Venues** go through `Tribe__Events__API::createVenue()`, the call the venue editor's save ends in, not
+    the `tribe_venues()` repository. The repository skipped the map toggles, `_VenueStateProvince`, the empty
+    Province and the `tribe_events_venue_created` action (Events Calendar Pro's geo address).
+    `Data::VENUE_ADDRESSES` uses two-letter state codes and zips, because that's what the venue form's US
+    state dropdown saves; full names ("Illinois") didn't select anything in the dropdown. The description is
+    saved as post content afterwards, since `createVenue()` would also store it as `_VenueDescription` meta.
+  - **Events** get what the event editor saves and the `tribe_events()` repository doesn't: an empty
+    `_EventURL`, the ticket settings (`Generator::save_ticket_settings()`, through Event Tickets'
+    `save_form_settings()`), map toggles off for block events, and, on a site set to a UTC offset, that
+    offset as the time zone (`Generator::match_site_utc_offset()`; the repository stores a guessed region
+    such as "UTC+2" → "Europe/Helsinki"). `Generator::as_editor()` makes Event Tickets save as the run's
+    editor whatever the site's own editor setting is. `_EventOccurrencesCount` is expected: Events Calendar
+    Pro writes it for UI-made events too.
+  - **Authors.** Every generated post has an author: `Generator::ensure_author()` makes the first
+    administrator the current user when there is none (WP-CLI without `--user`, which also logs a warning),
+    and `Scenario_Job` stores the user who started the scenario (`user_id`) and runs its background chunks
+    as that user. Without this, records were saved with `post_author` 0, which no UI-made record has.
 - **Every post/ticket/attendee created must be tagged** with `TEC\DataGenerator\Data::GENERATED_META_KEY` (and a
   run ID). `Cleanup` relies entirely on this meta to decide what it's allowed to delete — never add a deletion
   path that queries by anything else (e.g. post title prefix, date range), since that risks deleting real site
