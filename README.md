@@ -393,6 +393,8 @@ wp tec-data-generator cleanup
   of each internal chunk.
 - Cleanup deletes leaf-to-root (attendees → tickets → container posts) and force-deletes
   (`wp_delete_post( $id, true )`) rather than trashing, so re-running `cleanup` fully resets the site.
+  Past events are included, and so are the WooCommerce orders behind generated WooCommerce attendees
+  (deleted through WooCommerce, so it works with HPOS on or off).
 - Do not install this on a production site. It has no safeguards against being pointed at real content
   beyond the fact that it only ever touches posts it tagged itself.
 - The Run/Revert controls schedule the *entire* migration (every batch), not just this tool's generated

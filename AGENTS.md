@@ -110,6 +110,16 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   run ID). `Cleanup` relies entirely on this meta to decide what it's allowed to delete — never add a deletion
   path that queries by anything else (e.g. post title prefix, date range), since that risks deleting real site
   content on a QA site that isn't empty.
+  - **WooCommerce orders are tagged through WooCommerce** (`Generator::tag_wc_order()`, `$order->update_meta_data()`),
+    because with HPOS they don't live in `wp_posts`. A WooCommerce attendee links to its order by the
+    `_tribe_wooticket_order` meta, not by `post_parent` (unlike a Tickets Commerce attendee). `Cleanup` finds
+    them with `wc_get_orders()` and deletes them with `$order->delete( true )`, never `wp_delete_post()`, then
+    removes the billing/shipping post meta WooCommerce leaves on the placeholder ID.
+  - **Every `tribe_events` query in `Cleanup` sets `tribe_suppress_query_filters`** (fixed 2026-12-04).
+    Outside wp-admin (WP-CLI, Action Scheduler), `Tribe__Events__Query::parse_query()` adds
+    `_EventEndDate >= now` to any `tribe_events` query, and `suppress_filters` doesn't stop it, so
+    `cleanup` silently left every past generated event behind while reporting success. The admin button
+    worked because admin-ajax counts as `is_admin()`.
 - **Orphaning (deleting a container post while leaving its RSVP ticket/attendees behind) lives in
   `Cleanup::orphan_posts()`, not `Generator`** — it's deletion logic, and `Cleanup` is where that lives per
   the rule above. It only ever force-deletes the exact post IDs it's handed (re-checking each still carries
