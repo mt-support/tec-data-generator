@@ -245,9 +245,10 @@ class Ajax {
 		$min_attendees      = max( 1, (int) ( $_POST['min_attendees'] ?? 1 ) );
 		$max_attendees      = max( $min_attendees, (int) ( $_POST['max_attendees'] ?? 20 ) );
 		$ticket_type        = isset( $_POST['ticket_type'] ) ? sanitize_text_field( wp_unslash( $_POST['ticket_type'] ) ) : 'rsvp';
+		$editor             = isset( $_POST['editor'] ) ? sanitize_text_field( wp_unslash( $_POST['editor'] ) ) : '';
 
 		$this->chunked_request_handler(
-			function ( $run_id ) use ( $total, $min_attendees, $max_attendees, $ticket_type, $events_per_series ) {
+			function ( $run_id ) use ( $total, $min_attendees, $max_attendees, $ticket_type, $events_per_series, $editor ) {
 				return [
 					'total'              => $total,
 					'done'               => 0,
@@ -259,6 +260,7 @@ class Ajax {
 					'ticket_type'        => in_array( $ticket_type, [ 'rsvp', 'paid', 'none' ], true ) ? $ticket_type : 'rsvp',
 					'date_start'         => $this->post_date( 'date_start' ),
 					'date_end'           => $this->post_date( 'date_end' ),
+					'editor'             => in_array( $editor, [ 'classic', 'block' ], true ) ? $editor : '',
 				];
 			},
 			function ( $generator, $run_id, &$state, $this_run ) {
@@ -270,6 +272,7 @@ class Ajax {
 					'ticket_type'      => $state['ticket_type'],
 					'date_start'       => $state['date_start'] ?? '',
 					'date_end'         => $state['date_end'] ?? '',
+					'editor'           => $state['editor'] ?? '',
 				] );
 			}
 		);

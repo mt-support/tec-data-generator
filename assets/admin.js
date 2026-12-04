@@ -257,7 +257,7 @@
 		return step().then( refreshCounts );
 	}
 
-	function runSeriesLoop( total, eventsPerSeries, withVenues, withOrganizers, ticketType, minAttendees, maxAttendees, dateStart, dateEnd ) {
+	function runSeriesLoop( total, eventsPerSeries, withVenues, withOrganizers, ticketType, minAttendees, maxAttendees, dateStart, dateEnd, editor ) {
 		var runId = null;
 
 		function step() {
@@ -271,6 +271,7 @@
 				max_attendees: maxAttendees,
 				date_start: dateStart || '',
 				date_end: dateEnd || '',
+				editor: editor || '',
 				chunk_size: TecDataGenerator.chunkSize,
 				run_id: runId || '',
 			} ).then( function ( res ) {
@@ -626,6 +627,7 @@
 			var maxAttendees = parseInt( document.getElementById( 'tec-data-generator-series-max-attendees' ).value, 10 ) || 20;
 			var dateStart = document.getElementById( 'tec-data-generator-series-start-date' ).value;
 			var dateEnd = document.getElementById( 'tec-data-generator-series-end-date' ).value;
+			var seriesEditorEl = document.querySelector( 'input[name="tec-data-generator-series-editor"]:checked' );
 
 			seriesBtn.disabled = true;
 			if ( eventsBtn ) {
@@ -650,7 +652,8 @@
 				minAttendees,
 				maxAttendees,
 				dateStart,
-				dateEnd
+				dateEnd,
+				seriesEditorEl ? seriesEditorEl.value : ''
 			).finally( function () {
 				seriesBtn.disabled = false;
 				if ( eventsBtn ) {

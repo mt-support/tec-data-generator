@@ -125,6 +125,21 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     such as "UTC+2" → "Europe/Helsinki"). `Generator::as_editor()` makes Event Tickets save as the run's
     editor whatever the site's own editor setting is. `_EventOccurrencesCount` is expected: Events Calendar
     Pro writes it for UI-made events too.
+  - **Recurring events** pass an Events Calendar Pro `Recurrence` rule as `recurrence` to
+    `tribe_events()->create()`, so Events Calendar Pro writes the rule, the occurrences and the automatic
+    Series itself; never write `_EventRecurrence` by hand. The monthly rule is the classic editor's default
+    ("first/second/… <weekday>"): a "same day of the month" rule has no matching option in the classic form
+    and was re-read as a different weekday rule on the first save. The automatic Series gets the event's
+    ticket settings (Event Tickets copies the Series' provider back to its events) and is tagged, without a
+    featured image. Start times are whole minutes: the editor drops seconds on save, which rebuilt every
+    occurrence and broke the post-save redirect.
+  - **Virtual events** are saved through `\Tribe\Events\Virtual\Metabox::update_fields()`, the call
+    Events Calendar Pro's own CSV importer makes, with the values the editor saves when an event is marked
+    virtual. Never write the `_tribe_events_virtual_*` meta keys directly.
+  - **Series** are a `wp_insert_post()` of the Series post type, the way the Series editor saves one
+    (`tec_series()` can't create posts), with `_tec-series-show-title` on and the ticket settings saved.
+    Events are attached through Events Calendar Pro's `Relationship::with_series()`, never by inserting
+    `tec_series_relationships` rows. `generate-series` takes `--editor` like the other event commands.
   - **Authors.** Every generated post has an author: `Generator::ensure_author()` makes the first
     administrator the current user when there is none (WP-CLI without `--user`, which also logs a warning),
     and `Scenario_Job` stores the user who started the scenario (`user_id`) and runs its background chunks
@@ -143,6 +158,10 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     `_EventEndDate >= now` to any `tribe_events` query, and `suppress_filters` doesn't stop it, so
     `cleanup` silently left every past generated event behind while reporting success. The admin button
     worked because admin-ajax counts as `is_admin()`.
+  - **Cleanup's queries include trashed posts** (`[ 'any', 'trash' ]`): `any` skips the trash, and Events
+    Calendar Pro trashes a recurring event's automatic Series when the event is deleted. After each delete,
+    `Cleanup::delete_orphan_post_meta()` removes post meta still stored on that ID, only once no post row is
+    left (Events Calendar Pro writes its block-editor recurrence rules back while the event is deleted).
 - **Orphaning (deleting a container post while leaving its RSVP ticket/attendees behind) lives in
   `Cleanup::orphan_posts()`, not `Generator`** — it's deletion logic, and `Cleanup` is where that lives per
   the rule above. It only ever force-deletes the exact post IDs it's handed (re-checking each still carries

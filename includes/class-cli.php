@@ -421,6 +421,14 @@ class CLI {
 	 * [--end-date=<date>]
 	 * : Latest date/time generated events can fall on. Defaults to two weeks after the start date.
 	 *
+	 * [--editor=<editor>]
+	 * : Editor of the events in each series: classic or block. Defaults to the editor events open in on this site. Series themselves only have the classic editor.
+	 * ---
+	 * options:
+	 *   - classic
+	 *   - block
+	 * ---
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp tec-data-generator generate-series --count=5 --events-per-series=5
@@ -450,6 +458,7 @@ class CLI {
 			'ticket_type'      => $ticket_type,
 			'date_start'       => $assoc_args['start-date'] ?? '',
 			'date_end'         => $assoc_args['end-date'] ?? '',
+			'editor'           => $assoc_args['editor'] ?? '',
 		];
 
 		$this->log_rsvp_version();
