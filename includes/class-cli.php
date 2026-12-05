@@ -689,7 +689,7 @@ class CLI {
 	 * : Give each ticket unlimited capacity/stock instead of a fixed number.
 	 *
 	 * [--shared-capacity]
-	 * : Make the ticket share capacity with other tickets on the same event (global stock mode).
+	 * : Make the ticket share capacity with other tickets on the same event (global stock mode). --capacity then sets the event's shared capacity, only when the event doesn't share one yet.
 	 *
 	 * ## EXAMPLES
 	 *

@@ -282,6 +282,10 @@ above) and paid attendees the way the admin's **Add Attendee** dialog does: a ma
 a $0 WooCommerce order, with the ticket email sent. `--stock` only applies to V1 RSVPs: the V2 RSVP editor has
 no stock field, only the limit.
 
+Paid tickets get the capacity fields the ticket form sends for each choice: `--unlimited-capacity` keeps no
+stock at all, and `--shared-capacity` uses the event's shared capacity. `--capacity` sets that shared capacity
+only when the event doesn't share one yet; later shared tickets join the pool the event already has.
+
 ### `cleanup`
 
 Deletes everything this tool has ever generated (or just one run), leaf-to-root (attendees → tickets →

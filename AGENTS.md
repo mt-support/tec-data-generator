@@ -43,7 +43,9 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   V2 `Ticket_Repository`, so an RSVP-disabled site isn't mistaken for V2) picks the shape; QA who need V1 data
   to migrate on a migrated site run `revert` first. Paid tickets are separate: they go through whatever
   provider an existing event already uses (`Generator::add_paid_tickets()`, backing `add-tickets` and
-  `--ticket-type=paid`) — don't let paid creation leak anywhere else.
+  `--ticket-type=paid`) — don't let paid creation leak anywhere else. Their capacity fields
+  (`Generator::paid_ticket_stock_data()`) are what the ticket form sends: an empty `mode` for unlimited, and
+  `event_capacity` with an empty ticket capacity for shared. Leaving either out made tickets with stock 0.
 - **All RSVP tickets go through `Generator::add_rsvp_ticket()`; attendees go through the path a person
   uses** (changed 2026-12-05, after comparing each record with one made in the UI):
   - **V1 RSVP tickets:** `tribe( 'tickets.rsvp' )->ticket_add()`. "Can't go" is also saved as

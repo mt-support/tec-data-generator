@@ -265,25 +265,12 @@ class Generator {
 		$type  = self::PAID_TICKET_TYPES[ array_rand( self::PAID_TICKET_TYPES ) ];
 		$price = wp_rand( 10, 150 );
 
-		$unlimited = ! empty( $options['unlimited_capacity'] );
-		$capacity  = $unlimited ? '' : ( $options['capacity'] ?? wp_rand( 20, 200 ) );
-		$stock     = $unlimited ? '' : ( $options['stock'] ?? $capacity );
-
-		$stock_data = [
-			'capacity' => $capacity,
-			'stock'    => $stock,
-		];
-
-		if ( ! empty( $options['shared_capacity'] ) ) {
-			$stock_data['mode'] = \Tribe__Tickets__Global_Stock::GLOBAL_STOCK_MODE;
-		}
-
 		$data = [
 			'ticket_name'             => "{$type} Ticket",
 			'ticket_price'            => $price,
 			'ticket_description'      => "Generated {$type} ticket added to existing event.",
 			'ticket_show_description' => 1,
-			'tribe-ticket'            => $stock_data,
+			'tribe-ticket'            => $this->paid_ticket_stock_data( $event_id, $options ),
 		];
 
 		$ticket_id = $provider->ticket_add( $event_id, $data );
@@ -295,6 +282,56 @@ class Generator {
 		$this->tag_generated( (int) $ticket_id, 'paid_ticket' );
 
 		return (int) $ticket_id;
+	}
+
+	/**
+	 * The ticket form's capacity fields (`tribe-ticket[...]`) for a paid ticket, as the form sends them for
+	 * each capacity choice. Tickets Commerce and WooCommerce read them the same way.
+	 *
+	 * - Unlimited: an empty mode, so no stock is kept at all. Without it the provider saved an "own"
+	 *   ticket with stock 0, out of stock.
+	 * - Shared: the event's shared capacity (`event_capacity`) and no capacity of the ticket's own, so the
+	 *   ticket uses the shared pool. Without `event_capacity` the event had no pool and the ticket had
+	 *   stock 0. A given capacity sets the pool only when the event has none yet; once it has one, the form
+	 *   shows it and sends it back unchanged. Sending a different pool there only moves the event's stock
+	 *   level, not its capacity, which leaves the event in a state the editor doesn't make.
+	 * - Own: the ticket's capacity, and stock only when one is given (the provider derives it otherwise).
+	 *
+	 * @param array{capacity?:int,stock?:int,unlimited_capacity?:bool,shared_capacity?:bool} $options
+	 *
+	 * @return array<string,int|string>
+	 */
+	private function paid_ticket_stock_data( int $event_id, array $options ): array {
+		if ( ! empty( $options['unlimited_capacity'] ) ) {
+			return [
+				'mode'     => '',
+				'capacity' => '',
+			];
+		}
+
+		if ( ! empty( $options['shared_capacity'] ) ) {
+			$event_stock = new \Tribe__Tickets__Global_Stock( $event_id );
+			$pool        = $event_stock->is_enabled()
+				? (int) tribe_tickets_get_capacity( $event_id )
+				: (int) ( $options['capacity'] ?? wp_rand( 20, 200 ) );
+
+			return [
+				'mode'           => \Tribe__Tickets__Global_Stock::GLOBAL_STOCK_MODE,
+				'event_capacity' => $pool,
+				'capacity'       => '',
+			];
+		}
+
+		$stock_data = [
+			'mode'     => \Tribe__Tickets__Global_Stock::OWN_STOCK_MODE,
+			'capacity' => (int) ( $options['capacity'] ?? wp_rand( 20, 200 ) ),
+		];
+
+		if ( isset( $options['stock'] ) ) {
+			$stock_data['stock'] = (int) $options['stock'];
+		}
+
+		return $stock_data;
 	}
 
 	/**
