@@ -49,7 +49,7 @@ For each unit:
    not a raw `wp_insert_post()`. Capacity is randomized (20–200). The RSVP is open from today until the event
    starts, and about half of them have "Can't go" responses turned on.
 3. A random number of attendees per ticket within the configured min/max range, capped at the ticket's
-   capacity. On RSVPs with "Can't go" on, about 10% answer "not going"; on the others everyone is "going",
+   capacity: once a V2 RSVP is sold out, no more attendees are made, as visitors can't RSVP to it either. On RSVPs with "Can't go" on, about 10% answer "not going"; on the others everyone is "going",
    since visitors can't answer anything else. On V1 they're `tribe_rsvp_attendees` spread across a random
    number of `_tribe_rsvp_order` groups — so a single ticket can produce several distinct "orders" once
    migrated. On V2 each one RSVPs through the event's RSVP form request, as a guest, which makes one

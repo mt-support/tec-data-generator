@@ -1487,7 +1487,8 @@ class Generator {
 	 *
 	 * When the RSVP isn't open (its sale window is over or hasn't started), visitors can't
 	 * RSVP, so the attendee is added the way the admin's Add Attendee does instead
-	 * (create_provider_attendee()).
+	 * (create_provider_attendee()). When it's sold out, no attendee is made: more attendees
+	 * than the RSVP's capacity are asked for, fewer come back.
 	 *
 	 * @param string $status 'yes' or 'no'.
 	 *
@@ -1499,6 +1500,13 @@ class Generator {
 
 		if ( ! $ticket || ! $ticket->date_in_range() ) {
 			return $this->create_provider_attendee( $ticket_id, $sub_seq, $status );
+		}
+
+		// A sold-out RSVP shows visitors no form, so nobody can RSVP to it. Sending the request anyway
+		// makes Event Tickets create the order, find no stock and trash it, with no attendee: an order
+		// the generator never gets back to tag, so cleanup can't find it.
+		if ( ! $ticket->is_in_stock() ) {
+			return 0;
 		}
 
 		[ $full_name, $email ] = Data::random_person( $ticket_id, $sub_seq );

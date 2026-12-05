@@ -70,7 +70,9 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     those `Set-Cookie` headers afterwards, or an admin request making dozens of RSVPs gets a 502 from nginx
     ("upstream sent too big header"). It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
     `Order_Endpoint::process_rsvp_step()` directly saves only ~0.05 s), so don't swap it for a faster direct
-    insert: that is the manual order this replaced.
+    insert: that is the manual order this replaced. It checks `$ticket->is_in_stock()` first and makes no
+    attendee once the RSVP is sold out: Event Tickets would create the order, find no stock and trash it,
+    leaving an untagged order that cleanup can't find.
   - **Paid and fallback attendees** (`create_provider_attendee()`) go through the provider's
     `create_attendee()` with the arguments the admin's Add Attendee dialog sends (source `admin`, added by the
     current user, ticket email sent), inside `Generator::as_admin_screen()` so `is_admin()` is true. Outside
