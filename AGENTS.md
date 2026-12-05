@@ -66,7 +66,9 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     site requires a login. That gives the `free` gateway, the order hash, currency and subtotal and the
     "hide me from the list" choice a real RSVP has; a manual order has none of them. When the RSVP isn't open
     (past events), visitors can't RSVP, so the attendee falls back to the admin's Add Attendee path.
-    It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
+    Event Tickets sets and clears its cart cookie on every RSVP; `Generator::restore_cookie_headers()` drops
+    those `Set-Cookie` headers afterwards, or an admin request making dozens of RSVPs gets a 502 from nginx
+    ("upstream sent too big header"). It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
     `Order_Endpoint::process_rsvp_step()` directly saves only ~0.05 s), so don't swap it for a faster direct
     insert: that is the manual order this replaced.
   - **Paid and fallback attendees** (`create_provider_attendee()`) go through the provider's

@@ -1519,6 +1519,8 @@ class Generator {
 			wp_set_current_user( 0 );
 		}
 
+		$headers = headers_sent() ? [] : headers_list();
+
 		try {
 			$request = new \WP_REST_Request( 'POST', '/tribe/tickets/v1/rsvp/v2/order' );
 			$request->set_body_params( [
@@ -1544,6 +1546,7 @@ class Generator {
 		} finally {
 			wp_set_current_user( $user_id );
 			remove_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
+			$this->restore_cookie_headers( $headers );
 		}
 
 		$attendee_id = (int) ( $result['attendees'][0] ?? 0 );
@@ -1559,6 +1562,28 @@ class Generator {
 		}
 
 		return $attendee_id;
+	}
+
+	/**
+	 * Drops the cookies an RSVP request set on this response, keeping the ones set before it. Event
+	 * Tickets sets and clears its cart cookie on every RSVP, so an admin request that made dozens of
+	 * RSVPs sent hundreds of `Set-Cookie` headers, which nginx rejects ("upstream sent too big header",
+	 * a 502). Those cookies belong to the visitor who RSVPs, not to the person running the generator.
+	 *
+	 * @param string[] $before `headers_list()` from before the request.
+	 */
+	private function restore_cookie_headers( array $before ): void {
+		if ( headers_sent() ) {
+			return;
+		}
+
+		header_remove( 'Set-Cookie' );
+
+		foreach ( $before as $header ) {
+			if ( 0 === stripos( $header, 'Set-Cookie:' ) ) {
+				header( $header, false );
+			}
+		}
 	}
 
 	/**
