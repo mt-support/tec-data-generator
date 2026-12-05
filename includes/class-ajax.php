@@ -35,6 +35,14 @@ class Ajax {
 	const TRANSIENT_PREFIX = 'tec_data_generator_run_';
 	const MAX_CHUNK_SIZE   = 100;
 
+	/**
+	 * Seconds of generation per chunked request. A unit's cost depends on its tickets and attendees
+	 * (a V2 RSVP attendee is a real RSVP order, about 0.25 s), so a fixed number of units per request
+	 * could run past PHP's or the web server's request timeout. Each request stops after the unit that
+	 * crosses this budget and the browser sends the next one.
+	 */
+	const TIME_BUDGET = 20;
+
 	public function hook(): void {
 		add_action( 'wp_ajax_' . self::ACTION_GENERATE, [ $this, 'handle_generate' ] );
 		add_action( 'wp_ajax_' . self::ACTION_GENERATE_EVENTS, [ $this, 'handle_generate_events' ] );
@@ -375,9 +383,13 @@ class Ajax {
 		// push a single request past a typical request timeout the way Scenario_Job::CHUNK_SIZE did.
 		$chunk_size = min( 75, max( 1, (int) ( $_POST['chunk_size'] ?? 75 ) ) );
 
+		// Optional run filter, like `wp tec-data-generator cleanup --run=<run_id>`.
+		$run_id = isset( $_POST['run'] ) ? sanitize_text_field( wp_unslash( $_POST['run'] ) ) : '';
+		$run_id = '' !== $run_id ? $run_id : null;
+
 		$cleanup   = new Cleanup();
-		$removed   = $cleanup->cleanup_batch( $chunk_size );
-		$remaining = $cleanup->count_all();
+		$removed   = $cleanup->cleanup_batch( $chunk_size, $run_id );
+		$remaining = $cleanup->count_all( $run_id );
 
 		// Stall guard: if a batch deletes nothing yet records remain, `wp_delete_post()` is
 		// failing for them (a plugin's `pre_delete_post` filter, or similar) — stop here with
@@ -397,6 +409,7 @@ class Ajax {
 			'removed_this_batch' => $removed,
 			'remaining'          => $remaining,
 			'finished'           => 0 === $remaining,
+			'run'                => $run_id,
 		] );
 	}
 
@@ -450,7 +463,7 @@ class Ajax {
 
 		$run_id     = Data::new_run_id();
 		$generator  = new Generator( $run_id );
-		$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity );
+		$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity, $this->post_ticket_options() );
 
 		wp_send_json_success( [ 'created' => count( $ticket_ids ), 'run_id' => $run_id ] );
 	}
@@ -465,9 +478,12 @@ class Ajax {
 			wp_send_json_error( [ 'message' => __( 'Invalid Event ID.', 'tec-data-generator' ) ] );
 		}
 
+		$options                    = $this->post_ticket_options();
+		$options['shared_capacity'] = ! empty( $_POST['shared_capacity'] );
+
 		$run_id     = Data::new_run_id();
 		$generator  = new Generator( $run_id );
-		$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity );
+		$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity, $options );
 
 		if ( ! $ticket_ids ) {
 			wp_send_json_error( [ 'message' => __( "0 tickets added — either this event's ticket provider is RSVP (paid tickets don't apply), or ticket creation failed. Check the site error log if you expected a paid provider here.", 'tec-data-generator' ) ] );
@@ -519,14 +535,21 @@ class Ajax {
 
 		if ( $this_run > 0 ) {
 			$generator = new Generator( $run_id );
+			$deadline  = microtime( true ) + self::TIME_BUDGET;
 
 			try {
-				$process_chunk( $generator, $run_id, $state, $this_run );
+				// One unit at a time, so the request can stop once the time budget is used.
+				for ( $i = 0; $i < $this_run; $i++ ) {
+					$process_chunk( $generator, $run_id, $state, 1 );
+					++$state['done'];
+
+					if ( microtime( true ) >= $deadline ) {
+						break;
+					}
+				}
 			} catch ( \Exception $e ) {
 				wp_send_json_error( [ 'message' => $e->getMessage() ] );
 			}
-
-			$state['done'] += $this_run;
 		}
 
 		set_transient( self::TRANSIENT_PREFIX . $run_id, $state, HOUR_IN_SECONDS );
@@ -537,6 +560,28 @@ class Ajax {
 			'total'    => $state['total'],
 			'finished' => $state['done'] >= $state['total'],
 		] );
+	}
+
+	/**
+	 * Capacity options for `add-rsvp` / `add-tickets`, read the way the CLI's `parse_ticket_options()` reads
+	 * its flags: capacity and stock only when given, so the Generator's defaults apply otherwise.
+	 *
+	 * @return array{capacity?:int,stock?:int,unlimited_capacity?:bool}
+	 */
+	private function post_ticket_options(): array {
+		if ( ! empty( $_POST['unlimited_capacity'] ) ) {
+			return [ 'unlimited_capacity' => true ];
+		}
+
+		$options = [];
+
+		foreach ( [ 'capacity', 'stock' ] as $key ) {
+			if ( isset( $_POST[ $key ] ) && '' !== $_POST[ $key ] ) {
+				$options[ $key ] = max( 0, (int) $_POST[ $key ] );
+			}
+		}
+
+		return $options;
 	}
 
 	private function post_date( string $key ): string {

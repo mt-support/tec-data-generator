@@ -15,6 +15,12 @@ class Scenario_Job {
 	const AS_GROUP    = 'tec-data-generator';
 	const CHUNK_SIZE  = 25;
 
+	/**
+	 * Seconds of generation per chunk, so the synchronous first chunk in start() returns within a
+	 * normal request time and a cancel takes effect quickly. See Ajax::TIME_BUDGET.
+	 */
+	const TIME_BUDGET = 20;
+
 	public function hook(): void {
 		add_action( self::AS_HOOK, [ $this, 'process_chunk' ] );
 	}
@@ -101,12 +107,15 @@ class Scenario_Job {
 
 		self::save( $job );
 
-		as_enqueue_async_action( self::AS_HOOK, [], self::AS_GROUP );
-
 		// Kick off the first chunk synchronously to ensure progress is visible
 		// immediately. Action Scheduler will continue with remaining chunks
 		// asynchronously. Without this, sites with loopback-request issues see
 		// a stalled "0/X units" message forever.
+		//
+		// The chunk queues the next one itself, so nothing is queued here: queuing one before it as well
+		// made two chains of actions, and when two queue runners were active at once (a WP-CLI or system
+		// cron runner beside the site's own) both chains generated the same units. One chain means one
+		// pending action at a time, which Action Scheduler hands to a single runner.
 		$this->process_chunk();
 
 		return [ 'success' => true, 'job' => self::get() ?? $job ];
@@ -136,21 +145,30 @@ class Scenario_Job {
 				}
 
 				$generator = new Generator( $job['run_id'] );
-				$result    = $generator->generate_batch( $chunk, $job['done'], [
-					'min_attendees'      => $job['min_attendees'],
-					'max_attendees'      => $job['max_attendees'],
-					'min_rsvps_per_unit' => $job['min_rsvps'],
-					'max_rsvps_per_unit' => $job['max_rsvps'],
-					'with_venues'        => $job['with_venues'] ?? false,
-					'with_organizers'    => $job['with_organizers'] ?? false,
-					'date_start'         => $job['date_start'] ?? '',
-					'date_end'           => $job['date_end'] ?? '',
-				] );
+				$deadline  = microtime( true ) + self::TIME_BUDGET;
 
-				$job['post_ids']       = array_merge( $job['post_ids'], $result['post_ids'] );
-				$job['ticket_total']  += count( $result['ticket_ids'] );
-				$job['attendee_total'] += count( $result['attendee_ids'] );
-				$job['done']          += $chunk;
+				// One unit at a time, stopping once the time budget is used (see TIME_BUDGET).
+				for ( $i = 0; $i < $chunk; $i++ ) {
+					$result = $generator->generate_batch( 1, $job['done'], [
+						'min_attendees'      => $job['min_attendees'],
+						'max_attendees'      => $job['max_attendees'],
+						'min_rsvps_per_unit' => $job['min_rsvps'],
+						'max_rsvps_per_unit' => $job['max_rsvps'],
+						'with_venues'        => $job['with_venues'] ?? false,
+						'with_organizers'    => $job['with_organizers'] ?? false,
+						'date_start'         => $job['date_start'] ?? '',
+						'date_end'           => $job['date_end'] ?? '',
+					] );
+
+					$job['post_ids']        = array_merge( $job['post_ids'], $result['post_ids'] );
+					$job['ticket_total']   += count( $result['ticket_ids'] );
+					$job['attendee_total'] += count( $result['attendee_ids'] );
+					++$job['done'];
+
+					if ( microtime( true ) >= $deadline ) {
+						break;
+					}
+				}
 			}
 
 			// A cancel request (or a new scenario) may have replaced the option while this chunk's

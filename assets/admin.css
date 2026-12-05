@@ -59,3 +59,8 @@
 	border-color: var(--tec-color-text-disabled, #d5d5d5);
 	color: var(--tec-color-background, #fff);
 }
+
+/* WordPress's .button sets display:inline-block, which overrides the hidden attribute (the Cancel scenario button showed with no scenario running). */
+.tec-data-generator-wrap [hidden] {
+	display: none !important;
+}
