@@ -1401,14 +1401,30 @@ class Generator {
 			return 0;
 		}
 
-		$upload = wp_upload_bits( "loadgen-{$this->run_id}-{$seed}.png", null, $bytes );
+		// Name and type the file after what the bytes are, as WordPress's uploader does: picsum sends JPEGs,
+		// the local fallback is a PNG. Saving a JPEG as .png with an image/png type is a state an upload
+		// through WordPress never produces, and readers that trust the extension or type misread it.
+		$info  = getimagesizefromstring( $bytes );
+		$mime  = is_array( $info ) && ! empty( $info['mime'] ) ? $info['mime'] : 'image/png';
+		$types = [
+			'image/jpeg' => 'jpg',
+			'image/png'  => 'png',
+			'image/gif'  => 'gif',
+			'image/webp' => 'webp',
+		];
+
+		if ( ! isset( $types[ $mime ] ) ) {
+			return 0;
+		}
+
+		$upload = wp_upload_bits( "loadgen-{$this->run_id}-{$seed}.{$types[ $mime ]}", null, $bytes );
 
 		if ( ! empty( $upload['error'] ) ) {
 			return 0;
 		}
 
 		$attachment_id = wp_insert_attachment( [
-			'post_mime_type' => 'image/png',
+			'post_mime_type' => $mime,
 			'post_title'     => 'Loadgen Featured Image',
 			'post_status'    => 'inherit',
 		], $upload['file'] );
