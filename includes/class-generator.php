@@ -1391,27 +1391,25 @@ class Generator {
 	 * deletes them by their own GENERATED_META_KEY tag rather than by cascade from a parent post.
 	 */
 	private function create_image( int $seed ): int {
-		$bytes = $this->fetch_picsum_image( $seed + wp_rand( 1, 100000 ) );
-
-		if ( ! $bytes ) {
-			$bytes = Data::placeholder_image_bytes( $seed );
-		}
-
-		if ( ! $bytes ) {
-			return 0;
-		}
-
 		// Name and type the file after what the bytes are, as WordPress's uploader does: picsum sends JPEGs,
 		// the local fallback is a PNG. Saving a JPEG as .png with an image/png type is a state an upload
 		// through WordPress never produces, and readers that trust the extension or type misread it.
-		$info  = getimagesizefromstring( $bytes );
-		$mime  = is_array( $info ) && ! empty( $info['mime'] ) ? $info['mime'] : 'image/png';
+		// Anything else picsum sends (an error page with a 200, an image type WordPress doesn't take)
+		// is dropped for the local fallback.
 		$types = [
 			'image/jpeg' => 'jpg',
 			'image/png'  => 'png',
 			'image/gif'  => 'gif',
 			'image/webp' => 'webp',
 		];
+
+		$bytes = $this->fetch_picsum_image( $seed + wp_rand( 1, 100000 ) );
+		$mime  = self::image_mime( $bytes );
+
+		if ( ! isset( $types[ $mime ] ) ) {
+			$bytes = Data::placeholder_image_bytes( $seed );
+			$mime  = self::image_mime( $bytes );
+		}
 
 		if ( ! isset( $types[ $mime ] ) ) {
 			return 0;
@@ -1440,6 +1438,19 @@ class Generator {
 		$this->tag_generated( (int) $attachment_id, 'featured_image' );
 
 		return (int) $attachment_id;
+	}
+
+	/**
+	 * The MIME type the bytes really are, '' when they aren't an image (or are empty).
+	 */
+	private static function image_mime( string $bytes ): string {
+		if ( '' === $bytes ) {
+			return '';
+		}
+
+		$info = getimagesizefromstring( $bytes );
+
+		return is_array( $info ) && ! empty( $info['mime'] ) ? (string) $info['mime'] : '';
 	}
 
 	/**
