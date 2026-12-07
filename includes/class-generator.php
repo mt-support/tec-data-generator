@@ -2016,24 +2016,38 @@ class Generator {
 	 * deletes them by their own GENERATED_META_KEY tag rather than by cascade from a parent post.
 	 */
 	private function create_image( int $seed ): int {
-		$bytes = $this->fetch_picsum_image( $seed + wp_rand( 1, 100000 ) );
+		// Name and type the file after what the bytes are, as WordPress's uploader does: picsum sends JPEGs,
+		// the local fallback is a PNG. Saving a JPEG as .png with an image/png type is a state an upload
+		// through WordPress never produces, and readers that trust the extension or type misread it.
+		// Anything else picsum sends (an error page with a 200, an image type WordPress doesn't take)
+		// is dropped for the local fallback.
+		$types = [
+			'image/jpeg' => 'jpg',
+			'image/png'  => 'png',
+			'image/gif'  => 'gif',
+			'image/webp' => 'webp',
+		];
 
-		if ( ! $bytes ) {
+		$bytes = $this->fetch_picsum_image( $seed + wp_rand( 1, 100000 ) );
+		$mime  = self::image_mime( $bytes );
+
+		if ( ! isset( $types[ $mime ] ) ) {
 			$bytes = Data::placeholder_image_bytes( $seed );
+			$mime  = self::image_mime( $bytes );
 		}
 
-		if ( ! $bytes ) {
+		if ( ! isset( $types[ $mime ] ) ) {
 			return 0;
 		}
 
-		$upload = wp_upload_bits( "loadgen-{$this->run_id}-{$seed}.png", null, $bytes );
+		$upload = wp_upload_bits( "loadgen-{$this->run_id}-{$seed}.{$types[ $mime ]}", null, $bytes );
 
 		if ( ! empty( $upload['error'] ) ) {
 			return 0;
 		}
 
 		$attachment_id = wp_insert_attachment( [
-			'post_mime_type' => 'image/png',
+			'post_mime_type' => $mime,
 			'post_title'     => 'Loadgen Featured Image',
 			'post_status'    => 'inherit',
 		], $upload['file'] );
@@ -2049,6 +2063,19 @@ class Generator {
 		$this->tag_generated( (int) $attachment_id, 'featured_image' );
 
 		return (int) $attachment_id;
+	}
+
+	/**
+	 * The MIME type the bytes really are, '' when they aren't an image (or are empty).
+	 */
+	private static function image_mime( string $bytes ): string {
+		if ( '' === $bytes ) {
+			return '';
+		}
+
+		$info = getimagesizefromstring( $bytes );
+
+		return is_array( $info ) && ! empty( $info['mime'] ) ? (string) $info['mime'] : '';
 	}
 
 	/**
