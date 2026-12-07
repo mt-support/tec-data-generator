@@ -16,12 +16,10 @@ class Scenario_Job {
 	const CHUNK_SIZE  = 25;
 
 	/**
-	 * Seconds without saved progress, and with no chunk queued or running, after which a "running"
-	 * job counts as stalled (its chunk was killed by a timeout or out of memory) and start() may
-	 * replace it. Well over a chunk's time budget (Ajax::TIME_BUDGET), so a chunk still running in
-	 * another request isn't taken for a stalled one.
+	 * Prefix of the MySQL named lock a chunk holds while it runs (see lock_name()). The database
+	 * releases it when the chunk's connection closes, so it also goes away when PHP is killed.
 	 */
-	const STALL_AFTER = 120;
+	const LOCK_PREFIX = 'tec_dg_scenario_';
 
 	public function hook(): void {
 		add_action( self::AS_HOOK, [ $this, 'process_chunk' ] );
@@ -50,12 +48,15 @@ class Scenario_Job {
 	}
 
 	/**
-	 * Whether a running job has stopped for good: no chunk queued or running, and no progress saved
-	 * for STALL_AFTER seconds. That happens when a chunk is killed before it queues the next one (a
-	 * web server timeout or running out of memory; an exception marks the job failed instead). Its
-	 * records keep their run ID, so cleanup still finds them.
+	 * Whether a running job has stopped for good: no chunk queued, and no chunk holding the chunk
+	 * lock. That happens when a chunk is killed before it queues the next one (out of memory, or the
+	 * PHP process killed; an exception marks the job failed instead). A chunk that is still working
+	 * holds the lock however long one unit takes. Its records keep their run ID, so cleanup still
+	 * finds them.
 	 */
 	public static function is_stalled(): bool {
+		global $wpdb;
+
 		$job = self::get();
 
 		if ( ! is_array( $job ) || 'running' !== $job['status'] || ! self::is_available() ) {
@@ -66,7 +67,38 @@ class Scenario_Job {
 			return false;
 		}
 
-		return time() - (int) ( $job['updated_at'] ?? 0 ) > self::STALL_AFTER;
+		// '1' free, '0' held by a running chunk, null when the database can't tell: then don't replace it.
+		return '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT IS_FREE_LOCK( %s )', self::lock_name() ) );
+	}
+
+	/**
+	 * The chunk lock's name: one per site, so sites sharing a database server don't block each other.
+	 * MySQL caps lock names at 64 characters.
+	 */
+	private static function lock_name(): string {
+		global $wpdb;
+
+		return self::LOCK_PREFIX . md5( DB_NAME . '|' . $wpdb->prefix );
+	}
+
+	/**
+	 * Takes the chunk lock without waiting.
+	 *
+	 * @return bool|null True when taken, false when another chunk holds it, null when the database
+	 *                   can't take named locks.
+	 */
+	private static function lock(): ?bool {
+		global $wpdb;
+
+		$result = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 0 )', self::lock_name() ) );
+
+		return null === $result ? null : '1' === $result;
+	}
+
+	private static function unlock(): void {
+		global $wpdb;
+
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', self::lock_name() ) );
 	}
 
 	/**
@@ -152,6 +184,14 @@ class Scenario_Job {
 		$job = self::get();
 
 		if ( ! is_array( $job ) || 'running' !== $job['status'] ) {
+			return;
+		}
+
+		// Held for the whole chunk, so is_stalled() can tell a live chunk from a killed one. When another
+		// chunk already holds it, that chunk queues the next one: this one has nothing to do.
+		$locked = self::lock();
+
+		if ( false === $locked ) {
 			return;
 		}
 
@@ -243,12 +283,14 @@ class Scenario_Job {
 			if ( get_current_user_id() !== $previous_user ) {
 				wp_set_current_user( $previous_user );
 			}
+
+			if ( $locked ) {
+				self::unlock();
+			}
 		}
 	}
 
 	private static function save( array $job ): void {
-		$job['updated_at'] = time();
-
 		update_option( self::OPTION_KEY, $job, false );
 	}
 }
