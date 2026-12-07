@@ -1527,6 +1527,7 @@ class Generator {
 		}
 
 		$headers = headers_sent() ? [] : headers_list();
+		$error   = null;
 
 		// The newest post before the request: an attendee found by the fallback below must be newer.
 		global $wpdb;
@@ -1554,6 +1555,10 @@ class Generator {
 			] );
 
 			rest_do_request( $request );
+		} catch ( \Throwable $e ) {
+			// Thrown part way through, the RSVP may already have saved its order: tag what was made below,
+			// then let the caller see the failure.
+			$error = $e;
 		} finally {
 			wp_set_current_user( $user_id );
 			remove_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
@@ -1567,7 +1572,7 @@ class Generator {
 			// The result comes from an Event Tickets template filter. If that ever changes, the RSVP is
 			// still made but nothing comes back, and untagged records can't be cleaned up. Find them
 			// instead. The order is looked up on its own too: an RSVP that fails part way (a database
-			// error) can leave an order with no attendee.
+			// error, or an error thrown while saving the attendee) can leave an order with no attendee.
 			$attendee_id = $this->find_new_post(
 				\TEC\Tickets\Commerce\Attendee::POSTTYPE,
 				[
@@ -1578,18 +1583,20 @@ class Generator {
 			);
 			$order_id    = $attendee_id
 				? (int) wp_get_post_parent_id( $attendee_id )
-				: $this->find_new_post( \TEC\Tickets\Commerce\Order::POSTTYPE, [ \TEC\Tickets\Commerce\Order::$purchaser_email_meta_key => $email ], $last_post_id );
+				: ( $order_id ?: $this->find_new_post( \TEC\Tickets\Commerce\Order::POSTTYPE, [ \TEC\Tickets\Commerce\Order::$purchaser_email_meta_key => $email ], $last_post_id ) );
 		}
 
 		if ( $order_id ) {
 			$this->tag_generated( $order_id, 'order' );
 		}
 
-		if ( ! $attendee_id ) {
-			return 0;
+		if ( $attendee_id ) {
+			$this->tag_generated( $attendee_id, 'attendee' );
 		}
 
-		$this->tag_generated( $attendee_id, 'attendee' );
+		if ( $error ) {
+			throw $error;
+		}
 
 		return $attendee_id;
 	}
