@@ -223,6 +223,19 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   `CHUNK_SIZE` back up without also solving that persistence gap. `process_chunk()` already has
   `set_time_limit( 0 )`, which doesn't help here since the constraint is the web server's/browser's request
   timeout, not PHP's own script timeout.
+  - **Chunks are also capped by time** (added 2026-12-05): `Ajax::chunked_request_handler()` and
+    `Scenario_Job::process_chunk()` generate one unit at a time and stop after the unit that crosses
+    `TIME_BUDGET` (20 s); the browser or Action Scheduler then sends the next request. A unit's cost depends on
+    its tickets and attendees: since V2 RSVP attendees became real RSVP orders (~0.25 s each), 25 units could
+    take minutes, and `start()`'s synchronous first chunk didn't return before the request was killed. The unit
+    counts (`chunk_size`, `CHUNK_SIZE`) stay as upper bounds.
+  - **One chain of scenario actions** (fixed 2026-12-05): `start()` doesn't queue an action before its
+    synchronous first chunk; `process_chunk()` queues the next one. Queuing in both made two chains, and with
+    two queue runners active at once (WP-CLI or system cron beside the site's own) both generated the same
+    units: a 218-unit run came out with 25 duplicate containers. Keep exactly one pending action per job.
+- **Every operation is on both surfaces** (checked 2026-12-05; the README's "wp-admin and WP-CLI side by
+  side" table lists them). A new command or flag gets its admin field in the same change, and the other way
+  round. `--batch-size` stays CLI-only: the admin page sizes its own requests (see above).
 - **`process_chunk()` re-reads the live job option before persisting or rescheduling** (fixed 2026-09-04) —
   `handle_cancel_scenario()` only deletes the option and unschedules *pending* Action Scheduler actions; it
   can't stop a chunk already executing. Without the re-read, that in-flight chunk's stale in-memory `$job`

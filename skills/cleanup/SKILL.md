@@ -22,5 +22,7 @@ Flags: `--run` (optional, one run only), `--batch-size` (200).
 
 ## Verify
 
-Rerun scope shows nothing left for the run ID. `cleanup` with no `--run`
-fully resets all generated data.
+`wp tec-data-generator status --run=<run_id>` shows 0 of every kind for the
+run. `cleanup` with no `--run` fully resets all generated data (`status`
+shows all zeros). The admin page's **Cleanup** section does the same, with
+an optional run ID field.

@@ -15,6 +15,12 @@ class Scenario_Job {
 	const AS_GROUP    = 'tec-data-generator';
 	const CHUNK_SIZE  = 25;
 
+	/**
+	 * Prefix of the MySQL named lock a chunk holds while it runs (see lock_name()). The database
+	 * releases it when the chunk's connection closes, so it also goes away when PHP is killed.
+	 */
+	const LOCK_PREFIX = 'tec_dg_scenario_';
+
 	public function hook(): void {
 		add_action( self::AS_HOOK, [ $this, 'process_chunk' ] );
 	}
@@ -42,6 +48,60 @@ class Scenario_Job {
 	}
 
 	/**
+	 * Whether a running job has stopped for good: no chunk queued, and no chunk holding the chunk
+	 * lock. That happens when a chunk is killed before it queues the next one (out of memory, or the
+	 * PHP process killed; an exception marks the job failed instead). A chunk that is still working
+	 * holds the lock however long one unit takes. Its records keep their run ID, so cleanup still
+	 * finds them.
+	 */
+	public static function is_stalled(): bool {
+		global $wpdb;
+
+		$job = self::get();
+
+		if ( ! is_array( $job ) || 'running' !== $job['status'] || ! self::is_available() ) {
+			return false;
+		}
+
+		if ( as_has_scheduled_action( self::AS_HOOK, [], self::AS_GROUP ) ) {
+			return false;
+		}
+
+		// '1' free, '0' held by a running chunk, null when the database can't tell: then don't replace it.
+		return '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT IS_FREE_LOCK( %s )', self::lock_name() ) );
+	}
+
+	/**
+	 * The chunk lock's name: one per site, so sites sharing a database server don't block each other.
+	 * MySQL caps lock names at 64 characters.
+	 */
+	private static function lock_name(): string {
+		global $wpdb;
+
+		return self::LOCK_PREFIX . md5( DB_NAME . '|' . $wpdb->prefix );
+	}
+
+	/**
+	 * Takes the chunk lock without waiting.
+	 *
+	 * @return bool|null True when taken, false when another chunk holds it, null when the database
+	 *                   can't take named locks.
+	 */
+	private static function lock(): ?bool {
+		global $wpdb;
+
+		$result = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 0 )', self::lock_name() ) );
+
+		return null === $result ? null : '1' === $result;
+	}
+
+	private static function unlock(): void {
+		global $wpdb;
+
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', self::lock_name() ) );
+	}
+
+	/**
 	 * Starts a new scenario job: resolves concrete unit count + orphan rate via `wp_rand()`
 	 * within the preset's range, persists the job, and enqueues the first chunk. Returns
 	 * immediately — the actual generation happens across many background Action Scheduler runs.
@@ -63,7 +123,7 @@ class Scenario_Job {
 			];
 		}
 
-		if ( self::is_running() ) {
+		if ( self::is_running() && ! self::is_stalled() ) {
 			$job = self::get();
 
 			return [
@@ -101,12 +161,15 @@ class Scenario_Job {
 
 		self::save( $job );
 
-		as_enqueue_async_action( self::AS_HOOK, [], self::AS_GROUP );
-
 		// Kick off the first chunk synchronously to ensure progress is visible
 		// immediately. Action Scheduler will continue with remaining chunks
 		// asynchronously. Without this, sites with loopback-request issues see
 		// a stalled "0/X units" message forever.
+		//
+		// The chunk queues the next one itself, so nothing is queued here: queuing one before it as well
+		// made two chains of actions, and when two queue runners were active at once (a WP-CLI or system
+		// cron runner beside the site's own) both chains generated the same units. One chain means one
+		// pending action at a time, which Action Scheduler hands to a single runner.
 		$this->process_chunk();
 
 		return [ 'success' => true, 'job' => self::get() ?? $job ];
@@ -121,6 +184,14 @@ class Scenario_Job {
 		$job = self::get();
 
 		if ( ! is_array( $job ) || 'running' !== $job['status'] ) {
+			return;
+		}
+
+		// Held for the whole chunk, so is_stalled() can tell a live chunk from a killed one. When another
+		// chunk already holds it, that chunk queues the next one: this one has nothing to do.
+		$locked = self::lock();
+
+		if ( false === $locked ) {
 			return;
 		}
 
@@ -145,21 +216,30 @@ class Scenario_Job {
 				}
 
 				$generator = new Generator( $job['run_id'] );
-				$result    = $generator->generate_batch( $chunk, $job['done'], [
-					'min_attendees'      => $job['min_attendees'],
-					'max_attendees'      => $job['max_attendees'],
-					'min_rsvps_per_unit' => $job['min_rsvps'],
-					'max_rsvps_per_unit' => $job['max_rsvps'],
-					'with_venues'        => $job['with_venues'] ?? false,
-					'with_organizers'    => $job['with_organizers'] ?? false,
-					'date_start'         => $job['date_start'] ?? '',
-					'date_end'           => $job['date_end'] ?? '',
-				] );
+				$deadline  = microtime( true ) + Ajax::TIME_BUDGET;
 
-				$job['post_ids']       = array_merge( $job['post_ids'], $result['post_ids'] );
-				$job['ticket_total']  += count( $result['ticket_ids'] );
-				$job['attendee_total'] += count( $result['attendee_ids'] );
-				$job['done']          += $chunk;
+				// One unit at a time, stopping once the time budget is used (see Ajax::TIME_BUDGET).
+				for ( $i = 0; $i < $chunk; $i++ ) {
+					$result = $generator->generate_batch( 1, $job['done'], [
+						'min_attendees'      => $job['min_attendees'],
+						'max_attendees'      => $job['max_attendees'],
+						'min_rsvps_per_unit' => $job['min_rsvps'],
+						'max_rsvps_per_unit' => $job['max_rsvps'],
+						'with_venues'        => $job['with_venues'] ?? false,
+						'with_organizers'    => $job['with_organizers'] ?? false,
+						'date_start'         => $job['date_start'] ?? '',
+						'date_end'           => $job['date_end'] ?? '',
+					] );
+
+					$job['post_ids']        = array_merge( $job['post_ids'], $result['post_ids'] );
+					$job['ticket_total']   += count( $result['ticket_ids'] );
+					$job['attendee_total'] += count( $result['attendee_ids'] );
+					++$job['done'];
+
+					if ( microtime( true ) >= $deadline ) {
+						break;
+					}
+				}
 			}
 
 			// A cancel request (or a new scenario) may have replaced the option while this chunk's
@@ -202,6 +282,10 @@ class Scenario_Job {
 		} finally {
 			if ( get_current_user_id() !== $previous_user ) {
 				wp_set_current_user( $previous_user );
+			}
+
+			if ( $locked ) {
+				self::unlock();
 			}
 		}
 	}

@@ -26,7 +26,8 @@ class Plugin_Availability {
 		],
 		[
 			'name' => 'Events Calendar Pro',
-			'file' => 'events-pro/events-calendar-pro.php',
+			// Release zips install as events-calendar-pro/; a clone of the repo is events-pro/.
+			'file' => [ 'events-calendar-pro/events-calendar-pro.php', 'events-pro/events-calendar-pro.php' ],
 		],
 		[
 			'name' => 'Event Tickets Plus',
@@ -111,7 +112,9 @@ class Plugin_Availability {
 		$statuses = [];
 
 		foreach ( self::STATUS_DEFINITIONS as $definition ) {
-			if ( ! file_exists( WP_PLUGIN_DIR . '/' . $definition['file'] ) ) {
+			$definition['file'] = self::installed_file( (array) $definition['file'] );
+
+			if ( '' === $definition['file'] ) {
 				$statuses[] = [
 					'name'         => $definition['name'],
 					'status'       => 'not-installed',
@@ -140,5 +143,27 @@ class Plugin_Availability {
 		}
 
 		return $statuses;
+	}
+
+	/**
+	 * The first of a plugin's possible main files that exists, preferring an active one.
+	 *
+	 * @param string[] $files Main files relative to the plugins folder.
+	 *
+	 * @return string The installed main file, or '' when none exists.
+	 */
+	private static function installed_file( array $files ): string {
+		$active    = (array) get_option( 'active_plugins', [] );
+		$installed = array_values( array_filter( $files, static function ( $file ) {
+			return file_exists( WP_PLUGIN_DIR . '/' . $file );
+		} ) );
+
+		foreach ( $installed as $file ) {
+			if ( in_array( $file, $active, true ) ) {
+				return $file;
+			}
+		}
+
+		return $installed[0] ?? '';
 	}
 }

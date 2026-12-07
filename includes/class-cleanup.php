@@ -46,6 +46,7 @@ class Cleanup {
 		'post'           => 'post',
 		'series'         => 'series',
 		'ticket'         => 'ticket',
+		'paid_ticket'    => 'paid ticket',
 		'attendee'       => 'attendee',
 		'venue'          => 'venue',
 		'organizer'      => 'organizer',

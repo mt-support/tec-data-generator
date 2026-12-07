@@ -27,4 +27,8 @@ wp tec-data-generator add-attendees <ticket_id> --quantity=10
 
 ## Verify
 
-Command output reports counts added. Spot-check the event/ticket in wp-admin.
+Command output reports counts added and the run ID;
+`wp tec-data-generator status --run=<run_id>` counts what that run made.
+Spot-check the event/ticket in wp-admin. `--unlimited-capacity` paid tickets
+keep no stock; `--shared-capacity` ones use the event's shared capacity,
+which `--capacity` sets only when the event has none yet.
