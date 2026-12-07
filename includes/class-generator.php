@@ -1557,8 +1557,12 @@ class Generator {
 			rest_do_request( $request );
 		} catch ( \Throwable $e ) {
 			// Thrown part way through, the RSVP may already have saved its order: tag what was made below,
-			// then let the caller see the failure.
+			// then let the caller see the failure. An error thrown during the order's status change leaves
+			// Event Tickets' database transaction open, and everything written after it in this request
+			// (the tags too) would be rolled back when the request ends. Roll it back now instead: that
+			// only undoes the failed status change.
 			$error = $e;
+			$wpdb->query( 'ROLLBACK' );
 		} finally {
 			wp_set_current_user( $user_id );
 			remove_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
