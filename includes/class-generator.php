@@ -69,8 +69,6 @@ class Generator {
 
 	public function __construct( string $run_id ) {
 		$this->run_id = $run_id;
-
-		self::ensure_author();
 	}
 
 	/**
@@ -78,7 +76,8 @@ class Generator {
 	 *
 	 * Without a logged-in user (WP-CLI without `--user`, Action Scheduler, cron) WordPress saves
 	 * `post_author` 0, which no UI-made record has. In that case the first administrator becomes
-	 * the current user for the rest of the request.
+	 * the current user. Callers without a user call this before generating: the CLI for the rest of
+	 * its command, the scenario job for one chunk only (it switches back afterwards).
 	 *
 	 * @return int The administrator's ID when it switched to one, 0 when a user was already set
 	 *             (or the site has no administrator).
