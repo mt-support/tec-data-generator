@@ -1528,6 +1528,10 @@ class Generator {
 
 		$headers = headers_sent() ? [] : headers_list();
 
+		// The newest post before the request: an attendee found by the fallback below must be newer.
+		global $wpdb;
+		$last_post_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->posts}" );
+
 		try {
 			$request = new \WP_REST_Request( 'POST', '/tribe/tickets/v1/rsvp/v2/order' );
 			$request->set_body_params( [
@@ -1557,18 +1561,57 @@ class Generator {
 		}
 
 		$attendee_id = (int) ( $result['attendees'][0] ?? 0 );
+		$order_id    = (int) ( $result['id'] ?? 0 );
 
-		if ( empty( $result['success'] ) || ! $attendee_id ) {
+		if ( ! $attendee_id ) {
+			// The result comes from an Event Tickets template filter. If that ever changes, the RSVP is
+			// still made but nothing comes back, and untagged records can't be cleaned up. Find it instead.
+			$attendee_id = $this->find_new_tc_attendee( $ticket_id, $email, $last_post_id );
+			$order_id    = $attendee_id ? (int) wp_get_post_parent_id( $attendee_id ) : 0;
+		}
+
+		if ( ! $attendee_id ) {
 			return 0;
 		}
 
 		$this->tag_generated( $attendee_id, 'attendee' );
 
-		if ( ! empty( $result['id'] ) ) {
-			$this->tag_generated( (int) $result['id'], 'order' );
+		if ( $order_id ) {
+			$this->tag_generated( $order_id, 'order' );
 		}
 
 		return $attendee_id;
+	}
+
+	/**
+	 * The newest Tickets Commerce attendee for a ticket and email, created after `$after_post_id`.
+	 *
+	 * @return int Attendee post ID, 0 when there is none.
+	 */
+	private function find_new_tc_attendee( int $ticket_id, string $email, int $after_post_id ): int {
+		$ids = get_posts( [
+			'post_type'      => \TEC\Tickets\Commerce\Attendee::POSTTYPE,
+			'post_status'    => 'any',
+			'posts_per_page' => 1,
+			'orderby'        => 'ID',
+			'order'          => 'DESC',
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+			'meta_query'     => [
+				[
+					'key'   => \TEC\Tickets\Commerce\Attendee::$ticket_relation_meta_key,
+					'value' => $ticket_id,
+				],
+				[
+					'key'   => \TEC\Tickets\Commerce\Attendee::$email_meta_key,
+					'value' => $email,
+				],
+			],
+		] );
+
+		$id = (int) ( $ids[0] ?? 0 );
+
+		return $id > $after_post_id ? $id : 0;
 	}
 
 	/**
