@@ -77,6 +77,21 @@ varied, realistic-looking titles/descriptions instead of `"Loadgen Event {n}"`. 
 [`tribe-ext-test-data-generator`](https://github.com/mt-support/tribe-ext-test-data-generator), rewritten
 against this plugin's own built-in name/content pools instead of that repo's Faker dependency.
 
+Venues and events are saved the same way the venue and event editors save them, so they hold the same
+data as records made by hand: venues have a state code, zip, and the map and map link turned on; events
+have the ticket settings, the editor's map settings and the site's time zone. Saving a generated record
+in its editor without changes only adds the editor's own bookkeeping meta.
+
+### Author of generated records
+
+Records are authored by the user running the tool: the logged-in user on the admin page (also for the
+scenario's background chunks), or WP-CLI's `--user`. Without `--user`, WP-CLI uses the first administrator
+and logs a warning, since records with no author don't exist on real sites:
+
+```bash
+wp tec-data-generator generate-events --count=10 --user=admin
+```
+
 ### Event date range (optional)
 
 Every command that creates Event containers (`generate`, `generate-events`, `generate-tickets` for new

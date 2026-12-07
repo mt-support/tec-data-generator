@@ -26,10 +26,13 @@ Flags: `generate-events --count` (100), `--container` (event|page),
 
 ## Safety
 
-- `editor` only switches container `post_content` (plain vs Gutenberg markup,
-  tagged `_tec_data_generator_editor`). Ticket creation always uses
-  production `ticket_add()` regardless of editor — never invent block-ticket
-  storage.
+- `editor` switches container `post_content` (plain vs Gutenberg markup,
+  tagged `_tec_data_generator_editor`) and the event settings the two editors
+  save differently (map toggles, attendees-list setting). Ticket creation always
+  uses production `ticket_add()` regardless of editor — never invent
+  block-ticket storage.
+- Pass `--user=<admin>` to choose the author. Without it, records are authored
+  by the first administrator and WP-CLI logs a warning.
 - Every container tagged with the generated marker; cleanup finds both editors.
 
 ## Verify

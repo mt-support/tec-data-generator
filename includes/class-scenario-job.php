@@ -89,6 +89,8 @@ class Scenario_Job {
 			'with_organizers'=> $with_organizers,
 			'date_start'     => $date_start,
 			'date_end'       => $date_end,
+			// Later chunks run in Action Scheduler with no logged-in user; they author records as this user.
+			'user_id'        => get_current_user_id(),
 			'done'           => 0,
 			'post_ids'       => [],
 			'ticket_total'   => 0,
@@ -124,11 +126,24 @@ class Scenario_Job {
 
 		set_time_limit( 0 );
 
+		// Action Scheduler runs other plugins' actions in the same request after this one, so the user
+		// set for this chunk is switched back when it ends.
+		$previous_user = get_current_user_id();
+
 		try {
 			$remaining = max( 0, $job['total'] - $job['done'] );
 			$chunk     = min( self::CHUNK_SIZE, $remaining );
 
 			if ( $chunk > 0 ) {
+				// Records are authored by the user who started the job, whoever's request runs the chunk: Action
+				// Scheduler's async runner carries the cookies of the visitor whose page load started it.
+				if ( ! empty( $job['user_id'] ) && get_userdata( (int) $job['user_id'] ) ) {
+					wp_set_current_user( (int) $job['user_id'] );
+				} else {
+					// The user who started the job is gone: author as the first administrator, as the CLI does.
+					Generator::ensure_author();
+				}
+
 				$generator = new Generator( $job['run_id'] );
 				$result    = $generator->generate_batch( $chunk, $job['done'], [
 					'min_attendees'      => $job['min_attendees'],
@@ -183,6 +198,10 @@ class Scenario_Job {
 				$job['status'] = 'failed';
 				$job['error']  = $e->getMessage();
 				self::save( $job );
+			}
+		} finally {
+			if ( get_current_user_id() !== $previous_user ) {
+				wp_set_current_user( $previous_user );
 			}
 		}
 	}
