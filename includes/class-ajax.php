@@ -40,6 +40,9 @@ class Ajax {
 	 * (a V2 RSVP attendee is a real RSVP order, about 0.25 s), so a fixed number of units per request
 	 * could run past PHP's or the web server's request timeout. Each request stops after the unit that
 	 * crosses this budget and the browser sends the next one.
+	 *
+	 * Scenario_Job's chunks use the same budget, so the first chunk, which start() runs in the admin's
+	 * request, returns within a normal request time, and a cancel takes effect quickly.
 	 */
 	const TIME_BUDGET = 20;
 

@@ -16,10 +16,12 @@ class Scenario_Job {
 	const CHUNK_SIZE  = 25;
 
 	/**
-	 * Seconds of generation per chunk, so the synchronous first chunk in start() returns within a
-	 * normal request time and a cancel takes effect quickly. See Ajax::TIME_BUDGET.
+	 * Seconds without saved progress, and with no chunk queued or running, after which a "running"
+	 * job counts as stalled (its chunk was killed by a timeout or out of memory) and start() may
+	 * replace it. Well over a chunk's time budget (Ajax::TIME_BUDGET), so a chunk still running in
+	 * another request isn't taken for a stalled one.
 	 */
-	const TIME_BUDGET = 20;
+	const STALL_AFTER = 120;
 
 	public function hook(): void {
 		add_action( self::AS_HOOK, [ $this, 'process_chunk' ] );
@@ -48,6 +50,26 @@ class Scenario_Job {
 	}
 
 	/**
+	 * Whether a running job has stopped for good: no chunk queued or running, and no progress saved
+	 * for STALL_AFTER seconds. That happens when a chunk is killed before it queues the next one (a
+	 * web server timeout or running out of memory; an exception marks the job failed instead). Its
+	 * records keep their run ID, so cleanup still finds them.
+	 */
+	public static function is_stalled(): bool {
+		$job = self::get();
+
+		if ( ! is_array( $job ) || 'running' !== $job['status'] || ! self::is_available() ) {
+			return false;
+		}
+
+		if ( as_has_scheduled_action( self::AS_HOOK, [], self::AS_GROUP ) ) {
+			return false;
+		}
+
+		return time() - (int) ( $job['updated_at'] ?? 0 ) > self::STALL_AFTER;
+	}
+
+	/**
 	 * Starts a new scenario job: resolves concrete unit count + orphan rate via `wp_rand()`
 	 * within the preset's range, persists the job, and enqueues the first chunk. Returns
 	 * immediately — the actual generation happens across many background Action Scheduler runs.
@@ -69,7 +91,7 @@ class Scenario_Job {
 			];
 		}
 
-		if ( self::is_running() ) {
+		if ( self::is_running() && ! self::is_stalled() ) {
 			$job = self::get();
 
 			return [
@@ -154,9 +176,9 @@ class Scenario_Job {
 				}
 
 				$generator = new Generator( $job['run_id'] );
-				$deadline  = microtime( true ) + self::TIME_BUDGET;
+				$deadline  = microtime( true ) + Ajax::TIME_BUDGET;
 
-				// One unit at a time, stopping once the time budget is used (see TIME_BUDGET).
+				// One unit at a time, stopping once the time budget is used (see Ajax::TIME_BUDGET).
 				for ( $i = 0; $i < $chunk; $i++ ) {
 					$result = $generator->generate_batch( 1, $job['done'], [
 						'min_attendees'      => $job['min_attendees'],
@@ -225,6 +247,8 @@ class Scenario_Job {
 	}
 
 	private static function save( array $job ): void {
+		$job['updated_at'] = time();
+
 		update_option( self::OPTION_KEY, $job, false );
 	}
 }
