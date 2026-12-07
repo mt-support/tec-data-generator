@@ -1560,9 +1560,15 @@ class Generator {
 			// then let the caller see the failure. An error thrown during the order's status change leaves
 			// Event Tickets' database transaction open, and everything written after it in this request
 			// (the tags too) would be rolled back when the request ends. Roll it back now instead: that
-			// only undoes the failed status change.
+			// only undoes the failed status change. Through Common's DB class when it's there, which
+			// counts open transactions and would otherwise roll back to a savepoint that no longer exists.
 			$error = $e;
-			$wpdb->query( 'ROLLBACK' );
+
+			if ( class_exists( \TEC\Common\StellarWP\DB\DB::class ) ) {
+				\TEC\Common\StellarWP\DB\DB::rollback();
+			} else {
+				$wpdb->query( 'ROLLBACK' );
+			}
 		} finally {
 			wp_set_current_user( $user_id );
 			remove_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
