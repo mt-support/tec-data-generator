@@ -166,13 +166,13 @@ class Scenario_Job {
 			$chunk     = min( self::CHUNK_SIZE, $remaining );
 
 			if ( $chunk > 0 ) {
-				if ( ! get_current_user_id() ) {
-					if ( ! empty( $job['user_id'] ) && get_userdata( (int) $job['user_id'] ) ) {
-						wp_set_current_user( (int) $job['user_id'] );
-					} else {
-						// The user who started the job is gone: author as the first administrator, as the CLI does.
-						Generator::ensure_author();
-					}
+				// Records are authored by the user who started the job, whoever's request runs the chunk: Action
+				// Scheduler's async runner carries the cookies of the visitor whose page load started it.
+				if ( ! empty( $job['user_id'] ) && get_userdata( (int) $job['user_id'] ) ) {
+					wp_set_current_user( (int) $job['user_id'] );
+				} else {
+					// The user who started the job is gone: author as the first administrator, as the CLI does.
+					Generator::ensure_author();
 				}
 
 				$generator = new Generator( $job['run_id'] );
