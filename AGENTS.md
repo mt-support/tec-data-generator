@@ -43,16 +43,44 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   V2 `Ticket_Repository`, so an RSVP-disabled site isn't mistaken for V2) picks the shape; QA who need V1 data
   to migrate on a migrated site run `revert` first. Paid tickets are separate: they go through whatever
   provider an existing event already uses (`Generator::add_paid_tickets()`, backing `add-tickets` and
-  `--ticket-type=paid`) — don't let paid creation leak anywhere else.
-- **All RSVP tickets go through `Generator::add_rsvp_ticket()`, all API-created attendees through
-  `create_provider_attendee()`.** V1: `tribe( 'tickets.rsvp' )->ticket_add()`; V2: the Tickets Commerce
-  module's `ticket_add()` with `ticket_type=tc-rsvp`, price 0 and the event's provider meta set to the TC
-  module first — the same call Event Tickets' own V2 Classic Editor save makes. V2 attendees are created by
-  `tribe( 'tickets.attendees' )->create_attendee()` (a TC manual order per attendee, so stock and orders stay
-  consistent), then get `RSVP_V2::RSVP_STATUS_META_KEY` (`yes`/`no`) exactly as the V2 RSVP form writes it.
-  That manual order must be tagged too (kind `order`), or cleanup leaves `tec_tc_order` posts behind. The old
-  `with_v1_rsvp_repositories()` rebinding wrapper is gone: forcing V1 repositories on a V2 site is precisely
-  what produced the invisible data.
+  `--ticket-type=paid`) — don't let paid creation leak anywhere else. Their capacity fields
+  (`Generator::paid_ticket_stock_data()`) are what the ticket form sends: an empty `mode` for unlimited, and
+  `event_capacity` with an empty ticket capacity for shared. Leaving either out made tickets with stock 0.
+- **All RSVP tickets go through `Generator::add_rsvp_ticket()`; attendees go through the path a person
+  uses** (changed 2026-12-05, after comparing each record with one made in the UI):
+  - **V1 RSVP tickets:** `tribe( 'tickets.rsvp' )->ticket_add()`. "Can't go" is also saved as
+    `_tribe_ticket_show_not_going`, the key the RSVP block writes and the RSVP form and the `rsvp-to-tc`
+    migration read (`ticket_add()` only writes `_tribe_rsvp_show_not_going`, which nothing reads).
+  - **V2 RSVP tickets:** the fields the classic editor's RSVP metabox posts, turned into `ticket_add()` data by
+    Event Tickets' own `Classic_Editor_Post_Data`, then the `tec_tickets_rsvp_v2_classic_save_data` filter
+    (Event Tickets Plus adds its waitlist fields there), then the Tickets Commerce module's `ticket_add()`.
+    So V2 RSVPs are named "RSVP" with no description, like every RSVP made in the editor.
+  - **Sale window** (`Generator::rsvp_sale_window()`): open from today and closing when the event starts, as
+    an organizer sets it. The V2 form proposes "closes tomorrow", which would make generated RSVPs useless a
+    day later. Pages and posts get six months; events already started get a window that closed when they did.
+  - **"Can't go"** is on for about half the RSVPs, and only those get "not going" attendees (about 10%).
+    Visitors can't answer "not going" on any other RSVP, so a not-going attendee there is a state the UI never
+    produces.
+  - **V2 RSVP attendees** (`Generator::create_rsvp_v2_attendee()`) are sent through the RSVP form's own request,
+    `rest_do_request()` to `POST /tribe/tickets/v1/rsvp/v2/order` with step `success`, as a guest unless the
+    site requires a login. That gives the `free` gateway, the order hash, currency and subtotal and the
+    "hide me from the list" choice a real RSVP has; a manual order has none of them. When the RSVP isn't open
+    (past events), visitors can't RSVP, so the attendee falls back to the admin's Add Attendee path.
+    Event Tickets sets and clears its cart cookie on every RSVP; `Generator::restore_cookie_headers()` drops
+    those `Set-Cookie` headers afterwards, or an admin request making dozens of RSVPs gets a 502 from nginx
+    ("upstream sent too big header"). It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
+    `Order_Endpoint::process_rsvp_step()` directly saves only ~0.05 s), so don't swap it for a faster direct
+    insert: that is the manual order this replaced. It checks `$ticket->is_in_stock()` first and makes no
+    attendee once the RSVP is sold out: Event Tickets would create the order, find no stock and trash it,
+    leaving an untagged order that cleanup can't find.
+  - **Paid and fallback attendees** (`create_provider_attendee()`) go through the provider's
+    `create_attendee()` with the arguments the admin's Add Attendee dialog sends (source `admin`, added by the
+    current user, ticket email sent), inside `Generator::as_admin_screen()` so `is_admin()` is true. Outside
+    wp-admin, The Events Calendar: Community's ticket fee filter (`Fee_Handler::possibly_add_per_ticket_fee()`)
+    caches the ticket's full price, so Event Tickets Plus couldn't set the WooCommerce order to $0 and
+    WP-CLI runs made full-price orders. Every order is tagged (kind `order`), or cleanup leaves it behind.
+  - The old `with_v1_rsvp_repositories()` rebinding wrapper is gone: forcing V1 repositories on a V2 site is
+    precisely what produced the invisible data.
 - **Don't call `tribe( 'tickets.rsvp' )->create_attendee_for_ticket()` for the standalone `add-attendees`
   path** (fixed 2026-09-04, was fatal on Event Tickets 5.30) — it forwards its `$ticket` argument straight
   into `Tribe__Tickets__Attendees::create_attendee( $ticket, $data )`, which only accepts a

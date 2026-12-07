@@ -45,12 +45,18 @@ For each unit:
 2. One or more RSVP tickets on that post (`generate` always creates exactly 1; `scenario` creates a random
    number per unit within its preset range), each created through the same production `ticket_add()` path a
    real user would hit — `Tribe__Tickets__RSVP::ticket_add()` on a V1 site, the Tickets Commerce module's
-   `ticket_add()` with `ticket_type=tc-rsvp` on a V2 site — not a raw `wp_insert_post()`. Capacity is
-   randomized (20–200).
+   `ticket_add()` with `ticket_type=tc-rsvp` on a V2 site, fed the same fields the editor's RSVP form posts —
+   not a raw `wp_insert_post()`. Capacity is randomized (20–200). The RSVP is open from today until the event
+   starts, and about half of them have "Can't go" responses turned on.
 3. A random number of attendees per ticket within the configured min/max range, capped at the ticket's
-   capacity. ~90% are marked "going". On V1 they're `tribe_rsvp_attendees` spread across a random number of
-   `_tribe_rsvp_order` groups — so a single ticket can produce several distinct "orders" once migrated. On V2
-   each is created through the provider's own `create_attendee()` (one Tickets Commerce order each).
+   capacity: once a V2 RSVP is sold out, no more attendees are made, as visitors can't RSVP to it either. On RSVPs with "Can't go" on, about 10% answer "not going"; on the others everyone is "going",
+   since visitors can't answer anything else. On V1 they're `tribe_rsvp_attendees` spread across a random
+   number of `_tribe_rsvp_order` groups — so a single ticket can produce several distinct "orders" once
+   migrated. On V2 each one RSVPs through the event's RSVP form request, as a guest, which makes one
+   Tickets Commerce order each, the same as a visitor RSVPing. On events that have already started the RSVP
+   is closed, so attendees are added the way the admin's **Add Attendee** does instead. A real RSVP is slower
+   to make than a bare record: on a local site, V2 RSVP attendees take about 0.25 s each, roughly 2.5 times as
+   long as the manual orders earlier versions wrote. Use WP-CLI for large runs.
 
 Everything created is tagged with `_tec_data_generator_generated = 1` (plus a run ID). **Nothing untagged is ever
 touched** — cleanup only ever deletes what this tool created.
@@ -271,8 +277,14 @@ wp tec-data-generator add-attendees <ticket_id> --quantity=10
 
 `add-tickets` creates **paid** tickets (Tickets Commerce/PayPal/etc.), not RSVP. It returns "0 tickets added"
 if the event's provider is V1 RSVP (paid tickets don't apply there). `add-rsvp` and `add-attendees` follow the
-site's RSVP version like everything else; `add-attendees` on a V2 RSVP ticket also sets its going/not-going
-status.
+site's RSVP version like everything else. `add-attendees` adds V2 RSVP attendees the way a visitor RSVPs (see
+above) and paid attendees the way the admin's **Add Attendee** dialog does: a manual Tickets Commerce order, or
+a $0 WooCommerce order, with the ticket email sent. `--stock` only applies to V1 RSVPs: the V2 RSVP editor has
+no stock field, only the limit.
+
+Paid tickets get the capacity fields the ticket form sends for each choice: `--unlimited-capacity` keeps no
+stock at all, and `--shared-capacity` uses the event's shared capacity. `--capacity` sets that shared capacity
+only when the event doesn't share one yet; later shared tickets join the pool the event already has.
 
 ### `cleanup`
 

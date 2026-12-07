@@ -208,22 +208,15 @@ class Generator {
 
 	private function create_adhoc_rsvp_ticket( int $event_id, array $options ): int {
 		$unlimited = ! empty( $options['unlimited_capacity'] );
-		$capacity  = $unlimited ? '' : ( $options['capacity'] ?? wp_rand( 20, 200 ) );
-		$stock     = $unlimited ? '' : ( $options['stock'] ?? $capacity );
+		$capacity  = $unlimited ? null : (int) ( $options['capacity'] ?? wp_rand( 20, 200 ) );
 
-		$data = [
-			'ticket_name'             => 'RSVP ' . uniqid(),
-			'ticket_description'      => 'Generated RSVP ticket added to existing event.',
-			'ticket_show_description' => 1,
-			'ticket_price'            => 0,
-			'tribe-ticket'            => [
-				'mode'     => \Tribe__Tickets__Global_Stock::OWN_STOCK_MODE,
-				'capacity' => $capacity,
-				'stock'    => $stock,
-			],
-		];
-
-		$ticket_id = $this->add_rsvp_ticket( $event_id, $data );
+		$ticket_id = $this->add_rsvp_ticket( $event_id, [
+			'name'           => 'RSVP ' . uniqid(),
+			'description'    => 'Generated RSVP ticket added to existing event.',
+			'capacity'       => $capacity,
+			'stock'          => $unlimited ? null : (int) ( $options['stock'] ?? $capacity ),
+			'show_not_going' => $this->random_show_not_going(),
+		] );
 
 		if ( ! $ticket_id ) {
 			return 0;
@@ -271,25 +264,12 @@ class Generator {
 		$type  = self::PAID_TICKET_TYPES[ array_rand( self::PAID_TICKET_TYPES ) ];
 		$price = wp_rand( 10, 150 );
 
-		$unlimited = ! empty( $options['unlimited_capacity'] );
-		$capacity  = $unlimited ? '' : ( $options['capacity'] ?? wp_rand( 20, 200 ) );
-		$stock     = $unlimited ? '' : ( $options['stock'] ?? $capacity );
-
-		$stock_data = [
-			'capacity' => $capacity,
-			'stock'    => $stock,
-		];
-
-		if ( ! empty( $options['shared_capacity'] ) ) {
-			$stock_data['mode'] = \Tribe__Tickets__Global_Stock::GLOBAL_STOCK_MODE;
-		}
-
 		$data = [
 			'ticket_name'             => "{$type} Ticket",
 			'ticket_price'            => $price,
 			'ticket_description'      => "Generated {$type} ticket added to existing event.",
 			'ticket_show_description' => 1,
-			'tribe-ticket'            => $stock_data,
+			'tribe-ticket'            => $this->paid_ticket_stock_data( $event_id, $options ),
 		];
 
 		$ticket_id = $provider->ticket_add( $event_id, $data );
@@ -304,14 +284,65 @@ class Generator {
 	}
 
 	/**
+	 * The ticket form's capacity fields (`tribe-ticket[...]`) for a paid ticket, as the form sends them for
+	 * each capacity choice. Tickets Commerce and WooCommerce read them the same way.
+	 *
+	 * - Unlimited: an empty mode, so no stock is kept at all. Without it the provider saved an "own"
+	 *   ticket with stock 0, out of stock.
+	 * - Shared: the event's shared capacity (`event_capacity`) and no capacity of the ticket's own, so the
+	 *   ticket uses the shared pool. Without `event_capacity` the event had no pool and the ticket had
+	 *   stock 0. A given capacity sets the pool only when the event has none yet; once it has one, the form
+	 *   shows it and sends it back unchanged. Sending a different pool there only moves the event's stock
+	 *   level, not its capacity, which leaves the event in a state the editor doesn't make.
+	 * - Own: the ticket's capacity, and stock only when one is given (the provider derives it otherwise).
+	 *
+	 * @param array{capacity?:int,stock?:int,unlimited_capacity?:bool,shared_capacity?:bool} $options
+	 *
+	 * @return array<string,int|string>
+	 */
+	private function paid_ticket_stock_data( int $event_id, array $options ): array {
+		if ( ! empty( $options['unlimited_capacity'] ) ) {
+			return [
+				'mode'     => '',
+				'capacity' => '',
+			];
+		}
+
+		if ( ! empty( $options['shared_capacity'] ) ) {
+			$event_stock = new \Tribe__Tickets__Global_Stock( $event_id );
+			$pool        = $event_stock->is_enabled()
+				? (int) tribe_tickets_get_capacity( $event_id )
+				: (int) ( $options['capacity'] ?? wp_rand( 20, 200 ) );
+
+			return [
+				'mode'           => \Tribe__Tickets__Global_Stock::GLOBAL_STOCK_MODE,
+				'event_capacity' => $pool,
+				'capacity'       => '',
+			];
+		}
+
+		$stock_data = [
+			'mode'     => \Tribe__Tickets__Global_Stock::OWN_STOCK_MODE,
+			'capacity' => (int) ( $options['capacity'] ?? wp_rand( 20, 200 ) ),
+		];
+
+		if ( isset( $options['stock'] ) ) {
+			$stock_data['stock'] = (int) $options['stock'];
+		}
+
+		return $stock_data;
+	}
+
+	/**
 	 * Adds attendees to an existing ticket (V1 RSVP, V2 RSVP or paid) — backs the standalone
 	 * `add-attendees` CLI/AJAX command. V1 RSVP attendees are built directly via the same
 	 * `wp_insert_post()` writer `generate_batch()` uses (`create_single_attendee()`) rather than
 	 * `tribe( 'tickets.rsvp' )->create_attendee_for_ticket()`: that method forwards its `$ticket`
 	 * argument into Event Tickets 5.30's `Tribe__Tickets__Attendees::create_attendee()`, which only
 	 * accepts a `Tribe__Tickets__Ticket_Object|int` — a `WP_Post` fails its `is_numeric()` check and
-	 * falls through to `$ticket->get_provider()`, a fatal `\Error`. Every other ticket goes through
-	 * its provider's API (`create_provider_attendee()`).
+	 * falls through to `$ticket->get_provider()`, a fatal `\Error`. V2 RSVP attendees RSVP the way a
+	 * visitor does (`create_rsvp_v2_attendee()`), paid ones are added the way the admin's Add Attendee
+	 * does (`create_provider_attendee()`).
 	 *
 	 * @return int[] Created attendee IDs.
 	 */
@@ -334,8 +365,10 @@ class Generator {
 		for ( $i = 0; $i < $quantity; $i++ ) {
 			try {
 				$attendee_id = $is_v1_rsvp
-					? $this->create_single_attendee( $ticket_id, $event_id, md5( uniqid( "adhoc-{$ticket_id}-{$i}", true ) ), $this->random_rsvp_status(), $i )
-					: $this->create_provider_attendee( $ticket_id, $i, $is_v2_rsvp ? $this->random_rsvp_status() : null );
+					? $this->create_single_attendee( $ticket_id, $event_id, md5( uniqid( "adhoc-{$ticket_id}-{$i}", true ) ), $this->random_rsvp_status( $ticket_id ), $i )
+					: ( $is_v2_rsvp
+						? $this->create_rsvp_v2_attendee( $ticket_id, $i, $this->random_rsvp_status( $ticket_id ) )
+						: $this->create_provider_attendee( $ticket_id, $i ) );
 			} catch ( \Throwable $e ) {
 				continue;
 			}
@@ -1313,24 +1346,12 @@ class Generator {
 	 *                    so multiple tickets on one event get distinguishable titles.
 	 */
 	private function create_rsvp_ticket( int $post_id, int $seq, int $index = 0 ): int {
-		$capacity = wp_rand( 20, 200 );
-
-		$data = [
-			'ticket_name'             => 0 === $index ? "Loadgen RSVP {$seq}" : "Loadgen RSVP {$seq}-{$index}",
-			'ticket_description'      => 'Generated RSVP ticket for migration load testing.',
-			'ticket_show_description' => 1,
-			'ticket_price'            => 0,
-			'ticket_start_date'       => gmdate( 'Y-m-d', strtotime( '-1 month' ) ),
-			'ticket_start_time'       => '08:00:00',
-			'ticket_end_date'         => gmdate( 'Y-m-d', strtotime( '+6 months' ) ),
-			'ticket_end_time'         => '20:00:00',
-			'tribe-ticket'            => [
-				'mode'     => \Tribe__Tickets__Global_Stock::OWN_STOCK_MODE,
-				'capacity' => $capacity,
-			],
-		];
-
-		$ticket_id = $this->add_rsvp_ticket( $post_id, $data );
+		$ticket_id = $this->add_rsvp_ticket( $post_id, [
+			'name'           => 0 === $index ? "Loadgen RSVP {$seq}" : "Loadgen RSVP {$seq}-{$index}",
+			'description'    => 'Generated RSVP ticket for migration load testing.',
+			'capacity'       => wp_rand( 20, 200 ),
+			'show_not_going' => $this->random_show_not_going(),
+		] );
 
 		if ( ! $ticket_id ) {
 			return 0;
@@ -1343,33 +1364,318 @@ class Generator {
 
 	/**
 	 * Creates an RSVP ticket in whichever shape the site's RSVP feature currently reads: a legacy
-	 * V1 `tribe_rsvp_tickets` post, or a V2 Tickets Commerce `tec_tc_ticket` of type `tc-rsvp`
-	 * (the same `ticket_add()` call Event Tickets' V2 Classic Editor save makes). Writing V1 on a
-	 * V2 site produced data Event Tickets never displays.
+	 * V1 `tribe_rsvp_tickets` post, or a V2 Tickets Commerce `tec_tc_ticket` of type `tc-rsvp`.
+	 * Writing V1 on a V2 site produced data Event Tickets never displays.
 	 *
-	 * @param array<string,mixed> $data `ticket_add()` payload.
+	 * Both shapes get the sale window an organizer sets in the editor (see rsvp_sale_window())
+	 * and, on some tickets, "Can't go" responses turned on.
+	 *
+	 * @param int                 $post_id The event, page or post.
+	 * @param array<string,mixed> $ticket  {
+	 *     @type string   $name           Ticket name (V1 only: the V2 RSVP editor has no name field).
+	 *     @type string   $description    Ticket description (V1 only, likewise).
+	 *     @type int|null $capacity       Capacity, null for unlimited.
+	 *     @type int|null $stock          V1 only: stock, when it should differ from the capacity.
+	 *     @type bool     $show_not_going Whether attendees can answer "Can't go".
+	 * }
 	 */
-	private function add_rsvp_ticket( int $post_id, array $data ): int {
+	private function add_rsvp_ticket( int $post_id, array $ticket ): int {
 		$is_v2    = Plugin_Availability::has_rsvp_v2();
 		$provider = $is_v2 ? Tickets_Commerce::class : Tribe__Tickets__RSVP::class;
+		$capacity = $ticket['capacity'] ?? null;
+
+		[ $start, $end ] = $this->rsvp_sale_window( $post_id );
 
 		// The event's provider decides which tickets metabox/block the editor shows.
 		update_post_meta( $post_id, tribe( 'tickets.handler' )->key_provider_field, $provider );
 
 		if ( ! $is_v2 ) {
-			return (int) tribe( 'tickets.rsvp' )->ticket_add( $post_id, $data );
+			$stock_data = [
+				'mode'      => null === $capacity ? '' : \Tribe__Tickets__Global_Stock::OWN_STOCK_MODE,
+				'capacity'  => null === $capacity ? '' : $capacity,
+				'stock'     => null === $capacity ? '' : ( $ticket['stock'] ?? $capacity ),
+				'not_going' => empty( $ticket['show_not_going'] ) ? 'no' : 'yes',
+			];
+
+			$ticket_id = (int) tribe( 'tickets.rsvp' )->ticket_add( $post_id, [
+				'ticket_name'             => $ticket['name'] ?? 'RSVP',
+				'ticket_description'      => $ticket['description'] ?? '',
+				'ticket_show_description' => 1,
+				'ticket_price'            => 0,
+				'ticket_start_date'       => $start->format( 'Y-m-d' ),
+				'ticket_start_time'       => $start->format( 'H:i:s' ),
+				'ticket_end_date'         => $end->format( 'Y-m-d' ),
+				'ticket_end_time'         => $end->format( 'H:i:s' ),
+				'tribe-ticket'            => $stock_data,
+			] );
+
+			// V1 "Can't go" is set by the RSVP block, which saves `_tribe_ticket_show_not_going`
+			// as registered post meta through the REST API. That's the key the RSVP form and the
+			// rsvp-to-tc migration read; ticket_add() only writes `_tribe_rsvp_show_not_going`.
+			if ( $ticket_id && ! empty( $ticket['show_not_going'] ) ) {
+				update_post_meta( $ticket_id, RSVP_V2::SHOW_NOT_GOING_META_KEY, 1 );
+			}
+
+			return $ticket_id;
 		}
 
-		$data['ticket_price'] = 0;
-		$data['ticket_type']  = RSVP_V2::TC_RSVP_TYPE;
+		// The fields the classic editor's RSVP metabox posts. Event Tickets turns them into
+		// ticket_add() data with its own `Classic_Editor_Post_Data`, and Event Tickets Plus adds
+		// its fields (the waitlist settings) through the filter, exactly as on a post save.
+		$post_data = [
+			'tec_tickets_rsvp_enable'          => 1,
+			'tec_tickets_rsvp_ticket_type'     => RSVP_V2::TC_RSVP_TYPE,
+			'tec_tickets_rsvp_ticket_provider' => Tickets_Commerce::class,
+			'rsvp_id'                          => '',
+			'rsvp_limit'                       => null === $capacity ? '' : (string) $capacity,
+			'rsvp_start_date'                  => $start->format( 'Y-m-d' ),
+			'rsvp_start_time'                  => $start->format( 'H:i:s' ),
+			'rsvp_end_date'                    => $end->format( 'Y-m-d' ),
+			'rsvp_end_time'                    => $end->format( 'H:i:s' ),
+		];
+
+		if ( ! empty( $ticket['show_not_going'] ) ) {
+			$post_data['show_not_going'] = 1;
+		}
+
+		$dto_class = '\TEC\Tickets\RSVP\V2\Data_Transfer_Objects\Classic_Editor_Post_Data';
+		$data      = $dto_class::from_post_data( $post_data )->to_ticket_add_data();
+		$data      = apply_filters( 'tec_tickets_rsvp_v2_classic_save_data', $data, $post_id, $post_data );
+
+		unset( $data['ticket_provider'] );
 
 		return (int) Tickets_Commerce::get_instance()->ticket_add( $post_id, $data );
 	}
 
 	/**
-	 * Creates one attendee through the ticket provider's own API (a Tickets Commerce manual
-	 * order for TC tickets), so stock and orders stay consistent. V2 RSVP attendees also get the
-	 * going/not-going status the V2 RSVP form writes after its order completes.
+	 * The RSVP sale window, as an organizer leaves it in the editor: open from today, and closing
+	 * when the event starts. (The V2 RSVP form proposes "closes tomorrow"; a generated RSVP that
+	 * closed a day after the run would be useless for testing.) Pages and posts have no start
+	 * date, so their RSVPs stay open for six months. An event that has already started gets a
+	 * window that closed when it started, so its RSVP shows as closed, like on a real site.
+	 *
+	 * @return \DateTimeImmutable[] Start and end, in the site's time zone.
+	 */
+	private function rsvp_sale_window( int $post_id ): array {
+		$today       = new \DateTimeImmutable( 'today', wp_timezone() );
+		$event_start = 'tribe_events' === get_post_type( $post_id ) ? (string) get_post_meta( $post_id, '_EventStartDate', true ) : '';
+
+		if ( '' === $event_start ) {
+			return [ $today, $today->modify( '+6 months' ) ];
+		}
+
+		$end = new \DateTimeImmutable( $event_start, wp_timezone() );
+
+		return [ $end > $today ? $today : $end->modify( '-1 month' ), $end ];
+	}
+
+	/**
+	 * "Can't go" responses are off by default in the RSVP editor; turned on for half the
+	 * generated RSVPs, so both kinds exist.
+	 */
+	private function random_show_not_going(): bool {
+		return 1 === wp_rand( 0, 1 );
+	}
+
+	/**
+	 * Creates one V2 RSVP attendee the way a visitor does: the RSVP form's own request
+	 * (`POST /tribe/tickets/v1/rsvp/v2/order`, step `success`), sent as a guest unless the site
+	 * requires a login to RSVP. That gives what a real RSVP has and an admin-made attendee
+	 * doesn't: the `free` gateway, the order hash, currency and subtotal, the RSVP answer in the
+	 * order items, and the "hide me from the attendee list" choice the form leaves ticked.
+	 *
+	 * When the RSVP isn't open (its sale window is over or hasn't started), visitors can't
+	 * RSVP, so the attendee is added the way the admin's Add Attendee does instead
+	 * (create_provider_attendee()). When it's sold out, no attendee is made: more attendees
+	 * than the RSVP's capacity are asked for, fewer come back.
+	 *
+	 * @param string $status 'yes' or 'no'.
+	 *
+	 * @return int Attendee post ID, 0 on failure.
+	 */
+	private function create_rsvp_v2_attendee( int $ticket_id, int $sub_seq, string $status ): int {
+		$post_id = $this->event_for_ticket( $ticket_id, false );
+		$ticket  = $post_id ? Tickets_Commerce::get_instance()->get_ticket( $post_id, $ticket_id ) : null;
+
+		if ( ! $ticket || ! $ticket->date_in_range() ) {
+			return $this->create_provider_attendee( $ticket_id, $sub_seq, $status );
+		}
+
+		// A sold-out RSVP shows visitors no form, so nobody can RSVP to it. Sending the request anyway
+		// makes Event Tickets create the order, find no stock and trash it, with no attendee: an order
+		// the generator never gets back to tag, so cleanup can't find it.
+		if ( ! $ticket->is_in_stock() ) {
+			return 0;
+		}
+
+		[ $full_name, $email ] = Data::random_person( $ticket_id, $sub_seq );
+
+		$result  = null;
+		$capture = static function ( $args ) use ( &$result ) {
+			$result = $args['process_result'] ?? null;
+
+			return $args;
+		};
+
+		$user_id    = get_current_user_id();
+		$must_login = tribe( \TEC\Tickets\Commerce\Order::class )->must_login( RSVP_V2::TC_RSVP_TYPE );
+
+		add_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
+
+		if ( ! $must_login ) {
+			wp_set_current_user( 0 );
+		}
+
+		$headers = headers_sent() ? [] : headers_list();
+		$error   = null;
+
+		// The newest post before the request: an attendee found by the fallback below must be newer.
+		global $wpdb;
+		$last_post_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->posts}" );
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/tribe/tickets/v1/rsvp/v2/order' );
+			$request->set_body_params( [
+				'ticket_id'     => $ticket_id,
+				'step'          => 'success',
+				'tribe_tickets' => [
+					$ticket_id => [
+						'ticket_id' => $ticket_id,
+						'quantity'  => 1,
+						'attendees' => [
+							[
+								'order_status' => 'yes' === $status ? 'going' : 'not-going',
+								'optout'       => 1,
+								'full_name'    => $full_name,
+								'email'        => $email,
+							],
+						],
+					],
+				],
+			] );
+
+			rest_do_request( $request );
+		} catch ( \Throwable $e ) {
+			// Thrown part way through, the RSVP may already have saved its order: tag what was made below,
+			// then let the caller see the failure. An error thrown during the order's status change leaves
+			// Event Tickets' database transaction open, and everything written after it in this request
+			// (the tags too) would be rolled back when the request ends. Roll it back now instead: that
+			// only undoes the failed status change. Through Common's DB class when it's there, which
+			// counts open transactions and would otherwise roll back to a savepoint that no longer exists.
+			$error = $e;
+
+			if ( class_exists( \TEC\Common\StellarWP\DB\DB::class ) ) {
+				\TEC\Common\StellarWP\DB\DB::rollback();
+			} else {
+				$wpdb->query( 'ROLLBACK' );
+			}
+		} finally {
+			wp_set_current_user( $user_id );
+			remove_filter( 'tec_tickets_rsvp_v2_render_step_template_args', $capture );
+			$this->restore_cookie_headers( $headers );
+		}
+
+		$attendee_id = (int) ( $result['attendees'][0] ?? 0 );
+		$order_id    = (int) ( $result['id'] ?? 0 );
+
+		if ( ! $attendee_id ) {
+			// The result comes from an Event Tickets template filter. If that ever changes, the RSVP is
+			// still made but nothing comes back, and untagged records can't be cleaned up. Find them
+			// instead. The order is looked up on its own too: an RSVP that fails part way (a database
+			// error, or an error thrown while saving the attendee) can leave an order with no attendee.
+			$attendee_id = $this->find_new_post(
+				\TEC\Tickets\Commerce\Attendee::POSTTYPE,
+				[
+					\TEC\Tickets\Commerce\Attendee::$ticket_relation_meta_key => $ticket_id,
+					\TEC\Tickets\Commerce\Attendee::$email_meta_key           => $email,
+				],
+				$last_post_id
+			);
+			$order_id    = $attendee_id
+				? (int) wp_get_post_parent_id( $attendee_id )
+				: ( $order_id ?: $this->find_new_post( \TEC\Tickets\Commerce\Order::POSTTYPE, [ \TEC\Tickets\Commerce\Order::$purchaser_email_meta_key => $email ], $last_post_id ) );
+		}
+
+		if ( $order_id ) {
+			$this->tag_generated( $order_id, 'order' );
+		}
+
+		if ( $attendee_id ) {
+			$this->tag_generated( $attendee_id, 'attendee' );
+		}
+
+		if ( $error ) {
+			throw $error;
+		}
+
+		return $attendee_id;
+	}
+
+	/**
+	 * The newest post of a type with all the given meta values, created after `$after_post_id`.
+	 *
+	 * @param array<string,string|int> $meta Meta key => value.
+	 *
+	 * @return int Post ID, 0 when there is none.
+	 */
+	private function find_new_post( string $post_type, array $meta, int $after_post_id ): int {
+		$meta_query = [];
+
+		foreach ( $meta as $key => $value ) {
+			$meta_query[] = [
+				'key'   => $key,
+				'value' => $value,
+			];
+		}
+
+		$ids = get_posts( [
+			'post_type'      => $post_type,
+			'post_status'    => 'any',
+			'posts_per_page' => 1,
+			'orderby'        => 'ID',
+			'order'          => 'DESC',
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+			'meta_query'     => $meta_query,
+		] );
+
+		$id = (int) ( $ids[0] ?? 0 );
+
+		return $id > $after_post_id ? $id : 0;
+	}
+
+	/**
+	 * Drops the cookies an RSVP request set on this response, keeping the ones set before it. Event
+	 * Tickets sets and clears its cart cookie on every RSVP, so an admin request that made dozens of
+	 * RSVPs sent hundreds of `Set-Cookie` headers, which nginx rejects ("upstream sent too big header",
+	 * a 502). Those cookies belong to the visitor who RSVPs, not to the person running the generator.
+	 *
+	 * @param string[] $before `headers_list()` from before the request.
+	 */
+	private function restore_cookie_headers( array $before ): void {
+		if ( headers_sent() ) {
+			return;
+		}
+
+		header_remove( 'Set-Cookie' );
+
+		foreach ( $before as $header ) {
+			if ( 0 === stripos( $header, 'Set-Cookie:' ) ) {
+				header( $header, false );
+			}
+		}
+	}
+
+	/**
+	 * Creates one attendee the way the admin's Tickets > Attendees > Add Attendee does: the ticket
+	 * provider's `create_attendee()` with the same arguments the dialog sends (source "admin", the
+	 * current user as "added by", the ticket email sent). For Tickets Commerce that's a manual
+	 * order; for WooCommerce, an admin order at $0. V2 RSVP attendees also get the going/not-going
+	 * answer the dialog asks for.
+	 *
+	 * It runs as if on the admin's Attendees screen (see as_admin_screen()), because some price
+	 * filters only stand back in wp-admin: outside it, WooCommerce attendees made from WP-CLI got
+	 * a full-price order.
 	 *
 	 * @param string|null $rsvp_status 'yes'/'no' for V2 RSVP tickets, null for paid tickets.
 	 *
@@ -1378,10 +1684,25 @@ class Generator {
 	private function create_provider_attendee( int $ticket_id, int $sub_seq, ?string $rsvp_status = null ): int {
 		[ $full_name, $email ] = Data::random_person( $ticket_id, $sub_seq );
 
-		$attendee    = tribe( 'tickets.attendees' )->create_attendee( $ticket_id, [
-			'full_name' => $full_name,
-			'email'     => $email,
-		] );
+		$attendee_data = [
+			'full_name'         => $full_name,
+			'email'             => $email,
+			'attendee_meta'     => [],
+			'attendee_source'   => 'admin',
+			'attendee_added_by' => get_current_user_id(),
+			'send_ticket_email' => true,
+		];
+
+		if ( null !== $rsvp_status ) {
+			$attendee_data['attendee_status'] = $rsvp_status;
+		}
+
+		$attendee = $this->as_admin_screen(
+			static function () use ( $ticket_id, $attendee_data ) {
+				return tribe( 'tickets.attendees' )->create_attendee( $ticket_id, $attendee_data );
+			}
+		);
+
 		$attendee_id = $attendee instanceof \WP_Post ? $attendee->ID : 0;
 
 		if ( ! $attendee_id ) {
@@ -1410,6 +1731,32 @@ class Generator {
 		}
 
 		return $attendee_id;
+	}
+
+	/**
+	 * Runs $callback as if on the admin's Attendees screen, so `is_admin()` is true for it the
+	 * way it is when the Add Attendee dialog saves (WP-CLI and Action Scheduler runs aren't in
+	 * wp-admin). Does nothing extra when already in wp-admin, e.g. the admin page's AJAX calls.
+	 *
+	 * @return mixed What $callback returns.
+	 */
+	private function as_admin_screen( callable $callback ) {
+		if ( is_admin() ) {
+			return $callback();
+		}
+
+		if ( ! class_exists( 'WP_Screen' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/class-wp-screen.php';
+		}
+
+		$previous                  = $GLOBALS['current_screen'] ?? null;
+		$GLOBALS['current_screen'] = \WP_Screen::get( 'tribe_events_page_tickets-attendees' );
+
+		try {
+			return $callback();
+		} finally {
+			$GLOBALS['current_screen'] = $previous;
+		}
 	}
 
 	/**
@@ -1456,9 +1803,14 @@ class Generator {
 	}
 
 	/**
-	 * 90% "going", 10% "not going" — the split every generated RSVP attendee uses.
+	 * 90% "going", 10% "not going", on RSVPs whose "Can't go" responses are on. Every attendee of
+	 * any other RSVP is "going": visitors can't answer anything else.
 	 */
-	private function random_rsvp_status(): string {
+	private function random_rsvp_status( int $ticket_id ): string {
+		if ( ! tribe_is_truthy( get_post_meta( $ticket_id, RSVP_V2::SHOW_NOT_GOING_META_KEY, true ) ) ) {
+			return 'yes';
+		}
+
 		return wp_rand( 1, 100 ) <= 90 ? 'yes' : 'no';
 	}
 
@@ -1484,7 +1836,7 @@ class Generator {
 			$attendee_ids = [];
 
 			for ( $i = 0; $i < $attendee_count; $i++ ) {
-				$attendee_id = $this->create_provider_attendee( $ticket_id, $i, $this->random_rsvp_status() );
+				$attendee_id = $this->create_rsvp_v2_attendee( $ticket_id, $i, $this->random_rsvp_status( $ticket_id ) );
 
 				if ( $attendee_id ) {
 					$attendee_ids[] = $attendee_id;
@@ -1515,7 +1867,7 @@ class Generator {
 		$total_sales  = 0;
 
 		foreach ( $assignments as $i => $order_hash ) {
-			$status = $this->random_rsvp_status();
+			$status = $this->random_rsvp_status( $ticket_id );
 
 			$attendee_id = $this->create_single_attendee( $ticket_id, $post_id, $order_hash, $status, $i );
 

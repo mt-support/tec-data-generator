@@ -631,7 +631,7 @@ class CLI {
 	 * : Capacity per ticket. Defaults to a random value between 20 and 200.
 	 *
 	 * [--stock=<number>]
-	 * : Stock per ticket. Defaults to the same value as capacity.
+	 * : Stock per ticket, V1 RSVP only (the V2 RSVP editor has no stock field). Defaults to the same value as capacity.
 	 *
 	 * [--unlimited-capacity]
 	 * : Give each ticket unlimited capacity/stock instead of a fixed number.
@@ -689,7 +689,7 @@ class CLI {
 	 * : Give each ticket unlimited capacity/stock instead of a fixed number.
 	 *
 	 * [--shared-capacity]
-	 * : Make the ticket share capacity with other tickets on the same event (global stock mode).
+	 * : Make the ticket share capacity with other tickets on the same event (global stock mode). --capacity then sets the event's shared capacity, only when the event doesn't share one yet.
 	 *
 	 * ## EXAMPLES
 	 *
