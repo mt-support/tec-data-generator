@@ -1565,9 +1565,24 @@ class Generator {
 
 		if ( ! $attendee_id ) {
 			// The result comes from an Event Tickets template filter. If that ever changes, the RSVP is
-			// still made but nothing comes back, and untagged records can't be cleaned up. Find it instead.
-			$attendee_id = $this->find_new_tc_attendee( $ticket_id, $email, $last_post_id );
-			$order_id    = $attendee_id ? (int) wp_get_post_parent_id( $attendee_id ) : 0;
+			// still made but nothing comes back, and untagged records can't be cleaned up. Find them
+			// instead. The order is looked up on its own too: an RSVP that fails part way (a database
+			// error) can leave an order with no attendee.
+			$attendee_id = $this->find_new_post(
+				\TEC\Tickets\Commerce\Attendee::POSTTYPE,
+				[
+					\TEC\Tickets\Commerce\Attendee::$ticket_relation_meta_key => $ticket_id,
+					\TEC\Tickets\Commerce\Attendee::$email_meta_key           => $email,
+				],
+				$last_post_id
+			);
+			$order_id    = $attendee_id
+				? (int) wp_get_post_parent_id( $attendee_id )
+				: $this->find_new_post( \TEC\Tickets\Commerce\Order::POSTTYPE, [ \TEC\Tickets\Commerce\Order::$purchaser_email_meta_key => $email ], $last_post_id );
+		}
+
+		if ( $order_id ) {
+			$this->tag_generated( $order_id, 'order' );
 		}
 
 		if ( ! $attendee_id ) {
@@ -1576,37 +1591,35 @@ class Generator {
 
 		$this->tag_generated( $attendee_id, 'attendee' );
 
-		if ( $order_id ) {
-			$this->tag_generated( $order_id, 'order' );
-		}
-
 		return $attendee_id;
 	}
 
 	/**
-	 * The newest Tickets Commerce attendee for a ticket and email, created after `$after_post_id`.
+	 * The newest post of a type with all the given meta values, created after `$after_post_id`.
 	 *
-	 * @return int Attendee post ID, 0 when there is none.
+	 * @param array<string,string|int> $meta Meta key => value.
+	 *
+	 * @return int Post ID, 0 when there is none.
 	 */
-	private function find_new_tc_attendee( int $ticket_id, string $email, int $after_post_id ): int {
+	private function find_new_post( string $post_type, array $meta, int $after_post_id ): int {
+		$meta_query = [];
+
+		foreach ( $meta as $key => $value ) {
+			$meta_query[] = [
+				'key'   => $key,
+				'value' => $value,
+			];
+		}
+
 		$ids = get_posts( [
-			'post_type'      => \TEC\Tickets\Commerce\Attendee::POSTTYPE,
+			'post_type'      => $post_type,
 			'post_status'    => 'any',
 			'posts_per_page' => 1,
 			'orderby'        => 'ID',
 			'order'          => 'DESC',
 			'fields'         => 'ids',
 			'no_found_rows'  => true,
-			'meta_query'     => [
-				[
-					'key'   => \TEC\Tickets\Commerce\Attendee::$ticket_relation_meta_key,
-					'value' => $ticket_id,
-				],
-				[
-					'key'   => \TEC\Tickets\Commerce\Attendee::$email_meta_key,
-					'value' => $email,
-				],
-			],
+			'meta_query'     => $meta_query,
 		] );
 
 		$id = (int) ( $ids[0] ?? 0 );
