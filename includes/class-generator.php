@@ -23,6 +23,12 @@ class Generator {
 
 	const FEATURED_IMAGE_KINDS = [ 'event', 'page', 'post', 'venue', 'organizer', 'series' ];
 
+	/**
+	 * Meta key Event Tickets Plus links a WooCommerce attendee to its order with
+	 * (`Tribe__Tickets_Plus__Commerce__WooCommerce__Main::ATTENDEE_ORDER_KEY`).
+	 */
+	const WC_ATTENDEE_ORDER_META_KEY = '_tribe_wooticket_order';
+
 	const PAID_TICKET_TYPES = [ 'Standard', 'General', 'Basic', 'Student', 'Early Bird', 'VIP', 'Platinum' ];
 
 	/**
@@ -286,11 +292,7 @@ class Generator {
 
 		$is_v1_rsvp = 'tribe_rsvp_tickets' === $ticket_post->post_type;
 		$is_v2_rsvp = ! $is_v1_rsvp && $this->is_v2_rsvp_ticket( $ticket_id );
-		$event_id   = (int) get_post_meta(
-			$ticket_id,
-			$is_v1_rsvp ? '_tribe_rsvp_for_event' : Tickets_Commerce_Ticket::$event_relation_meta_key,
-			true
-		);
+		$event_id   = $this->event_for_ticket( $ticket_id, $is_v1_rsvp );
 
 		if ( $is_v1_rsvp && ! $event_id ) {
 			return [];
@@ -1164,14 +1166,57 @@ class Generator {
 
 		$this->tag_generated( $attendee_id, 'attendee' );
 
-		// The manual order wrapping the attendee is ours too; untagged, cleanup would leave it behind.
+		// The order wrapping the attendee is ours too; untagged, cleanup would leave it behind.
+		// Tickets Commerce orders are the attendee's parent post; WooCommerce orders are linked
+		// by meta and may live in the HPOS tables, so they're tagged through WooCommerce.
 		$order_id = wp_get_post_parent_id( $attendee_id );
 
 		if ( $order_id && 'tec_tc_order' === get_post_type( $order_id ) ) {
 			$this->tag_generated( $order_id, 'order' );
 		}
 
+		$wc_order_id = (int) get_post_meta( $attendee_id, self::WC_ATTENDEE_ORDER_META_KEY, true );
+
+		if ( $wc_order_id ) {
+			$this->tag_wc_order( $wc_order_id );
+		}
+
 		return $attendee_id;
+	}
+
+	/**
+	 * The event (or page/post) a ticket belongs to, for any provider: V1 RSVPs store it in their
+	 * own meta, every other provider is asked through Event Tickets.
+	 */
+	private function event_for_ticket( int $ticket_id, bool $is_v1_rsvp ): int {
+		if ( $is_v1_rsvp ) {
+			return (int) get_post_meta( $ticket_id, '_tribe_rsvp_for_event', true );
+		}
+
+		$event = function_exists( 'tribe_events_get_ticket_event' ) ? tribe_events_get_ticket_event( $ticket_id ) : null;
+
+		if ( $event instanceof \WP_Post ) {
+			return $event->ID;
+		}
+
+		return (int) get_post_meta( $ticket_id, Tickets_Commerce_Ticket::$event_relation_meta_key, true );
+	}
+
+	/**
+	 * Tags a WooCommerce order as generated, through WooCommerce's own meta API so the tag is
+	 * stored wherever the order is (posts or HPOS tables) and `Cleanup` can find it.
+	 */
+	private function tag_wc_order( int $order_id ): void {
+		$order = function_exists( 'wc_get_order' ) ? wc_get_order( $order_id ) : null;
+
+		if ( ! $order ) {
+			return;
+		}
+
+		$order->update_meta_data( Data::GENERATED_META_KEY, 1 );
+		$order->update_meta_data( Data::RUN_ID_META_KEY, $this->run_id );
+		$order->update_meta_data( Data::POST_KIND_META_KEY, 'order' );
+		$order->save();
 	}
 
 	/**
