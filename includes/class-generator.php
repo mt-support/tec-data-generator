@@ -424,63 +424,59 @@ class Generator {
 	}
 
 	/**
-	 * Creates a tribe_event_series post using the Events Pro API.
+	 * Creates a `tribe_event_series` post the way Events > Series > Add New does: a plain post save,
+	 * with Events Calendar Pro's own `save_post` handlers running on it. (Its `tec_series()`
+	 * repository can only query: it has no create arguments, and `create()` fatals.)
+	 *
+	 * `Series::vinsert()`, used before, is how Events Calendar Pro makes the automatic Series of a
+	 * recurring event: it flags the Series as auto-generated, so Events Calendar Pro could later
+	 * delete or retitle it along with its events.
 	 */
 	private function create_series( int $seq ): int {
-		if ( ! function_exists( 'tribe' ) || ! class_exists( '\TEC\Events_Pro\Custom_Tables\V1\Models\Series' ) ) {
+		$series_post_type = '\TEC\Events_Pro\Custom_Tables\V1\Series\Post_Type';
+
+		if ( ! class_exists( $series_post_type ) ) {
 			return 0;
 		}
 
-		$series_class = '\TEC\Events_Pro\Custom_Tables\V1\Models\Series';
-		$title        = Data::random_event_title() . " Series (#{$seq})";
+		$series_id = wp_insert_post( [
+			'post_type'   => $series_post_type::POSTTYPE,
+			'post_title'  => Data::random_event_title() . " Series (#{$seq})",
+			'post_status' => 'publish',
+		], true );
 
-		$series_id = $series_class::vinsert( [ 'title' => $title ] );
-
-		if ( $series_id ) {
-			$this->tag_generated( $series_id, 'series' );
+		if ( is_wp_error( $series_id ) || ! $series_id ) {
+			return 0;
 		}
+
+		$series_id = (int) $series_id;
+
+		// The Series editor's "Show Series title" box is ticked on a new Series. Its save handler runs
+		// on `save_post` and reads the box from the request, so it saved "off" during create().
+		update_post_meta( $series_id, '_tec-series-show-title', '1' );
+
+		// Series have no block editor, so their ticket settings are always the classic editor's.
+		$this->save_ticket_settings( $series_id, 'classic' );
+		$this->tag_generated( $series_id, 'series' );
 
 		return $series_id;
 	}
 
 	/**
-	 * Links an event to a series via the Series_Relationship table.
+	 * Adds an event to a Series through Events Calendar Pro's Series relationship API, the call the
+	 * Series editor's event list ends in. It also drops any Series the event was in before, since an
+	 * event can only be in one.
 	 */
 	private function link_event_to_series( int $post_id, int $series_id ): bool {
-		if ( ! class_exists( '\TEC\Events_Pro\Custom_Tables\V1\Models\Series_Relationship' )
-			|| ! class_exists( '\TEC\Events\Custom_Tables\V1\Models\Event' ) ) {
+		$relationship_class = '\TEC\Events_Pro\Custom_Tables\V1\Series\Relationship';
+		$series             = get_post( $series_id );
+
+		if ( ! class_exists( $relationship_class ) || ! $series instanceof \WP_Post ) {
 			return false;
 		}
 
 		try {
-			$event_post = get_post( $post_id );
-
-			if ( ! $event_post || 'tribe_events' !== $event_post->post_type ) {
-				return false;
-			}
-
-			// Get event_id from custom tables
-			$event = \TEC\Events\Custom_Tables\V1\Models\Event::where( 'post_id', $post_id )->first();
-
-			if ( ! $event ) {
-				return false;
-			}
-
-			$series_relationship_class = '\TEC\Events_Pro\Custom_Tables\V1\Models\Series_Relationship';
-			$existing = $series_relationship_class::where( 'series_post_id', $series_id )
-				->where( 'event_post_id', $post_id )
-				->where( 'event_id', $event->event_id )
-				->first();
-
-			if ( $existing ) {
-				return true;
-			}
-
-			$series_relationship_class::insert( [
-				'series_post_id' => $series_id,
-				'event_post_id'  => $post_id,
-				'event_id'       => $event->event_id,
-			] );
+			tribe( $relationship_class )->with_series( $series, [ $post_id ], false );
 
 			return true;
 		} catch ( \Exception $e ) {
@@ -643,7 +639,11 @@ class Generator {
 	}
 
 	/**
-	 * Picks a random moment within the configured date_start/date_end range.
+	 * Picks a random minute within the configured date_start/date_end range.
+	 *
+	 * Whole minutes only: the event editor's time fields have no seconds, so a start time with
+	 * seconds changes (and Events Calendar Pro rebuilds a recurring event's occurrences) the first
+	 * time the event is saved in the editor.
 	 */
 	private function random_event_start(): \DateTimeImmutable {
 		/** @var \DateTimeImmutable $start */
@@ -651,7 +651,10 @@ class Generator {
 		/** @var \DateTimeImmutable $end */
 		$end = $this->options['date_end'];
 
-		return $start->setTimestamp( wp_rand( $start->getTimestamp(), $end->getTimestamp() ) );
+		$first_minute = (int) ceil( $start->getTimestamp() / 60 );
+		$last_minute  = max( $first_minute, (int) floor( $end->getTimestamp() / 60 ) );
+
+		return $start->setTimestamp( 60 * wp_rand( $first_minute, $last_minute ) );
 	}
 
 	/**
@@ -849,12 +852,12 @@ class Generator {
 	 * and the repository doesn't: an empty event website, the map settings of the chosen
 	 * editor, the ticket settings and, on sites set to a UTC offset, the site's time zone.
 	 */
-	private function create_single_event( int $seq, int $venue_id = 0, int $organizer_id = 0 ): int {
+	private function create_single_event( int $seq, int $venue_id = 0, int $organizer_id = 0, array $extra_args = [], ?\DateTimeImmutable $start = null ): int {
 		if ( ! function_exists( 'tribe_events' ) ) {
 			return 0;
 		}
 
-		$start = $this->random_event_start();
+		$start = $start ?: $this->random_event_start();
 		$end   = $start->modify( '+2 hours' );
 
 		$organizer_name = $organizer_id ? get_the_title( $organizer_id ) : '';
@@ -886,6 +889,8 @@ class Generator {
 		if ( $organizer_id ) {
 			$args['organizer'] = $organizer_id;
 		}
+
+		$args = array_merge( $args, $extra_args );
 
 		$event = $this->as_editor(
 			static function () use ( $args ) {
@@ -923,8 +928,9 @@ class Generator {
 	 *
 	 * @return mixed What $callback returns.
 	 */
-	private function as_editor( callable $callback ) {
-		$force = 'block' === $this->current_editor() ? '__return_true' : '__return_false';
+	private function as_editor( callable $callback, string $editor = '' ) {
+		$editor = $editor ?: $this->current_editor();
+		$force  = 'block' === $editor ? '__return_true' : '__return_false';
 
 		add_filter( 'tribe_editor_should_load_blocks', $force, PHP_INT_MAX );
 
@@ -971,7 +977,7 @@ class Generator {
 	 * Plus, the "Show attendees list" setting, unticked. In the block editor, Event Tickets sets the
 	 * latter on `save_post` instead, from the content's blocks.
 	 */
-	private function save_ticket_settings( int $post_id ): void {
+	private function save_ticket_settings( int $post_id, string $editor = '' ): void {
 		if ( ! function_exists( 'tribe' ) || ! class_exists( 'Tribe__Tickets__Tickets' ) ) {
 			return;
 		}
@@ -982,30 +988,36 @@ class Generator {
 			return;
 		}
 
+		$editor   = $editor ?: $this->current_editor();
 		$settings = [ 'default_provider' => $provider ];
 
-		if ( 'block' !== $this->current_editor() ) {
+		if ( 'block' !== $editor ) {
 			$settings['show_attendees'] = '';
 		}
 
 		$this->as_editor(
 			static function () use ( $post_id, $settings ) {
 				return tribe( 'tickets.handler' )->save_form_settings( $post_id, $settings );
-			}
+			},
+			$editor
 		);
 	}
 
 	/**
-	 * Creates a recurring event: a normal event through the same repository ORM as
-	 * create_single_event(), plus the Events Pro recurrence rule meta (`_EventRecurrence`)
-	 * with a randomized daily/weekly/monthly pattern (1-30 occurrences, never infinite,
-	 * so generated data stays manageable). Recurring instances are materialized by Events
-	 * Pro itself from this rule — this tool only seeds the parent rule, not custom engine.
+	 * Creates a recurring event with a randomized daily/weekly/monthly pattern that ends after
+	 * 2-30 occurrences (never infinite, so generated data stays manageable).
+	 *
+	 * The rule is built with Events Calendar Pro's own `Recurrence` builder and passed to
+	 * `tribe_events()->create()` as `recurrence`, the way Events Calendar Pro's own code creates
+	 * recurring events. Events Calendar Pro then saves the rule in the editor's format, creates
+	 * the occurrences and the event's automatic Series, as it does when the event editor saves.
+	 * (Writing `_EventRecurrence` after the event exists, as this used to, left an invalid rule
+	 * with no occurrences and no Series.)
 	 */
 	private function create_recurring_event( int $seq, int $venue_id = 0, int $organizer_id = 0 ): int {
-		$post_id = $this->create_single_event( $seq, $venue_id, $organizer_id );
+		$recurrence_class = '\TEC\Events_Pro\Custom_Tables\V1\Events\Recurrence';
 
-		if ( ! $post_id ) {
+		if ( ! class_exists( $recurrence_class ) ) {
 			return 0;
 		}
 
@@ -1018,40 +1030,101 @@ class Generator {
 			'monthly' => wp_rand( 2, 6 ),
 		][ $pattern ];
 
-		update_post_meta( $post_id, '_EventRecurrence', [
-			'rules' => [
-				[
-					'type'        => $pattern,
-					'end-count'   => $occurrences,
-					'EventStartDate' => get_post_meta( $post_id, '_EventStartDate', true ),
-				],
-			],
-		] );
+		$start      = $this->random_event_start();
+		$recurrence = new $recurrence_class();
+
+		if ( 'monthly' === $pattern ) {
+			// The rule the event editor preselects for a monthly event: "on the Nth <weekday>" of the
+			// start date (e.g. "on the third Wednesday"). The editor has no "same day of the month"
+			// choice, so the builder's default (`month: []`) would be reread as a weekday rule and
+			// move the dates the first time the event is saved in the editor.
+			$positions = [ 'First', 'Second', 'Third', 'Fourth', 'Fifth' ];
+			$recurrence->with_monthly_recurrence(
+				1,
+				false,
+				$positions[ intdiv( (int) $start->format( 'j' ) - 1, 7 ) ],
+				(int) $start->format( 'N' )
+			);
+		} else {
+			// Daily, or weekly on the start date's weekday: what the editor preselects.
+			$recurrence->{"with_{$pattern}_recurrence"}();
+		}
+
+		$recurrence->with_end_after( $occurrences );
+
+		$post_id = $this->create_single_event(
+			$seq,
+			$venue_id,
+			$organizer_id,
+			[ 'recurrence' => $recurrence->to_repository_recurrence_callback() ],
+			$start
+		);
+
+		if ( ! $post_id ) {
+			return 0;
+		}
+
+		// Events Calendar Pro creates the automatic Series inside create(), before the event's ticket
+		// settings are saved, so the Series gets none, and Event Tickets then gives the event the
+		// Series' (empty) ticket provider. In the editor the event's settings come first and the
+		// Series takes them over. Saving them on the Series too ends in the same state: Event Tickets
+		// copies the Series' provider back to its events.
+		if ( function_exists( 'tec_series' ) ) {
+			foreach ( tec_series()->where( 'event_post_id', $post_id )->get_ids() as $series_id ) {
+				$this->save_ticket_settings( (int) $series_id, 'classic' );
+				// Tagged so cleanup removes it: Events Calendar Pro only trashes an automatic Series
+				// when its last event is deleted. No featured image, like the one ECP makes in the editor.
+				$this->tag_generated( (int) $series_id, 'series', false );
+			}
+		}
+
 		update_post_meta( $post_id, Data::EVENT_TYPE_META_KEY, 'recurring' );
 
 		return $post_id;
 	}
 
 	/**
-	 * Creates a virtual event: a normal event through the same repository ORM as
-	 * create_single_event(), plus virtual meeting metadata (randomized platform + unique
-	 * meeting URL per event). Meta is attached post-hoc because ECP stores virtual details
-	 * as post meta — no special creation API needed.
+	 * Creates a virtual event: a normal event through create_single_event(), then the virtual
+	 * settings saved through Events Calendar Pro's virtual event metabox (`Metabox::update_fields()`,
+	 * the same call its CSV importer makes), with the values the event editor's "Configure Virtual
+	 * Event" form posts by default and a meeting link on a random platform.
+	 *
+	 * The keys this used to write (`_tec_virtual*`) aren't read by Events Calendar Pro, so the
+	 * events weren't virtual anywhere on the site.
 	 */
 	private function create_virtual_event( int $seq, int $venue_id = 0, int $organizer_id = 0 ): int {
+		$metabox_class = '\Tribe\Events\Virtual\Metabox';
+
+		if ( ! class_exists( $metabox_class ) ) {
+			return 0;
+		}
+
 		$post_id = $this->create_single_event( $seq, $venue_id, $organizer_id );
 
 		if ( ! $post_id ) {
 			return 0;
 		}
 
-		$platforms = array_keys( self::VIRTUAL_PLATFORMS );
-		$platform  = $platforms[ array_rand( $platforms ) ];
+		$platforms  = array_keys( self::VIRTUAL_PLATFORMS );
+		$platform   = $platforms[ array_rand( $platforms ) ];
 		$meeting_id = strtolower( wp_generate_password( 12, false, false ) );
 
-		update_post_meta( $post_id, '_tec_virtual_platform', $platform );
-		update_post_meta( $post_id, '_tec_virtual_meeting_url', sprintf( self::VIRTUAL_PLATFORMS[ $platform ]['url'], $meeting_id ) );
-		update_post_meta( $post_id, '_tec_virtual', 'yes' );
+		tribe( $metabox_class )->update_fields( $post_id, [
+			'virtual'             => 'yes',
+			'event-type'          => 'virtual',
+			'video-source'        => 'video',
+			'virtual-url'         => sprintf( self::VIRTUAL_PLATFORMS[ $platform ]['url'], $meeting_id ),
+			'embed-video'         => 'yes',
+			'linked-button'       => 'yes',
+			'virtual-button-text' => __( 'Watch', 'tribe-events-calendar-pro' ),
+			'show-embed-at'       => 'immediately',
+			'show-embed-to'       => [ 'all' ],
+			'rsvp-email-link'     => 'yes',
+			'ticket-email-link'   => 'yes',
+			'show-on-event'       => 'yes',
+			'show-on-views'       => 'yes',
+		] );
+
 		update_post_meta( $post_id, Data::EVENT_TYPE_META_KEY, 'virtual' );
 
 		return $post_id;
@@ -1530,12 +1603,12 @@ class Generator {
 	/**
 	 * Tags a post as generated by this tool, so cleanup can find (only) it later.
 	 */
-	private function tag_generated( int $post_id, string $kind ): void {
+	private function tag_generated( int $post_id, string $kind, bool $with_image = true ): void {
 		update_post_meta( $post_id, Data::GENERATED_META_KEY, 1 );
 		update_post_meta( $post_id, Data::RUN_ID_META_KEY, $this->run_id );
 		update_post_meta( $post_id, Data::POST_KIND_META_KEY, $kind );
 
-		if ( in_array( $kind, self::FEATURED_IMAGE_KINDS, true ) ) {
+		if ( $with_image && in_array( $kind, self::FEATURED_IMAGE_KINDS, true ) ) {
 			$this->maybe_attach_featured_image( $post_id );
 		}
 	}

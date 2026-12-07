@@ -361,6 +361,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 				<td><input type="number" id="tec-data-generator-series-events-per" value="5" min="1" step="1" class="small-text"></td>
 			</tr>
 			<tr>
+				<th><?php esc_html_e( 'Event editor', 'tec-data-generator' ); ?></th>
+				<td>
+					<label><input type="radio" name="tec-data-generator-series-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
+					&nbsp;&nbsp;
+					<label><input type="radio" name="tec-data-generator-series-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+				</td>
+			</tr>
+			<tr>
 				<th><?php esc_html_e( 'Per event', 'tec-data-generator' ); ?></th>
 				<td>
 					<label><input type="checkbox" id="tec-data-generator-series-with-venues"> <?php esc_html_e( 'Different venue', 'tec-data-generator' ); ?></label>

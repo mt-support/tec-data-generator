@@ -144,6 +144,13 @@ wp tec-data-generator generate --count=50 --event-types=virtual --ticket-type=pa
   Event units only — Page/Post units are unaffected. Event units cycle deterministically through the listed
   types, so chunked runs keep a stable distribution. Every Event is tagged with
   `_tec_data_generator_event_type` (`single`/`recurring`/`virtual`) alongside the usual generated marker.
+  - **Recurring** events get a daily, weekly or monthly rule ("monthly" is the editor's default, e.g. "on
+    the first Tuesday"), ending after a set number of occurrences. The rule goes through Events Calendar
+    Pro, which creates the occurrences and the automatic Series, the same as saving a recurring event in
+    the editor. The automatic Series is tagged too, so `cleanup` removes it.
+  - **Virtual** events are saved through Events Calendar Pro's virtual event settings, with the same
+    values as an event marked virtual in the editor: a video link, embedded video and a "Watch" button,
+    shown to everyone right away, and the link in RSVP and ticket emails.
 - `--ticket-type`: `rsvp` (default), `paid`, or `none`. `paid` reuses the `add-tickets` path (whatever
   provider the event uses); `none` skips ticket creation entirely (and `min/max-attendees` are then ignored).
 
@@ -223,21 +230,25 @@ creating complex multi-venue event scenarios.
 wp tec-data-generator generate-series --count=5 --events-per-series=5
 wp tec-data-generator generate-series --count=10 --events-per-series=3 --with-venues --with-organizers
 wp tec-data-generator generate-series --count=3 --events-per-series=2 --ticket-type=paid
+wp tec-data-generator generate-series --count=2 --events-per-series=3 --editor=block
 ```
 
 Flags: `--count` (default 5 — how many series to create), `--events-per-series` (default 5 — events per
 series), `--with-venues` (attach a different random venue to each event), `--with-organizers` (attach a
 different random organizer to each event), `--ticket-type` (`rsvp` (default), `paid`, or `none`),
 `--min-attendees` (default 1), `--max-attendees` (default 20), `--batch-size` (default 5),
-`--start-date`/`--end-date` (default now through +2 weeks).
+`--start-date`/`--end-date` (default now through +2 weeks), `--editor` (`classic` or `block`; defaults to the
+editor events open in, see below).
 
-Each event in a series is created as a regular Event and linked to the series via the `tec_series_relationships`
-table. All events are tagged with the usual generated marker and run ID, so `cleanup` removes the entire series
-(including all events and their tickets/attendees) in one pass.
+Each series is created the way the Series editor saves one, with "Show series title" on and the same ticket
+settings as an event. Each event in it is created as a regular Event and added to the series through Events
+Calendar Pro's series relationship, the same as picking the series in the event editor. All of them are tagged
+with the usual generated marker and run ID, so `cleanup` removes the entire series (including all events and
+their tickets/attendees) in one pass.
 
 #### Container editor (`classic` / `block`)
 
-`generate-events`, `generate-tickets` (new containers only), and the matching admin sections all expose an
+`generate-events`, `generate-tickets` (new containers only), `generate-series`, and the matching admin sections all expose an
 editor radio. `classic` writes plain `post_content`; `block` wraps the same words in real Gutenberg
 paragraph/heading markup (events get TEC's full block template, with the linked venue/organizer IDs). When
 no editor is given, it defaults to the editor The Events Calendar opens events in — classic content opened in
@@ -266,7 +277,10 @@ status.
 ### `cleanup`
 
 Deletes everything this tool has ever generated (or just one run), leaf-to-root (attendees → tickets →
-container posts), force-deleted rather than trashed.
+container posts), force-deleted rather than trashed. Generated posts that are already in the trash are
+removed too, which includes the automatic Series Events Calendar Pro trashes when a recurring event is
+deleted. Post meta left on a deleted post's ID (Events Calendar Pro writes its block-editor recurrence
+rules back while the event is being deleted) is removed once no post with that ID is left.
 
 ```bash
 wp tec-data-generator cleanup                                        # everything, every run
@@ -316,7 +330,7 @@ Go to **Tools → TEC Data Generator**. The page has these sections:
   creating containers), container/ticket-type/editor radios, tickets-per-container and attendees-per-ticket
   ranges, event types, a date range for new containers (From/To, defaults to today through two weeks out), and
   a **Generate tickets** button, chunked via AJAX with a progress bar.
-- **Generate Series** — total series and events per series, per-event venue/organizer toggles, ticket type,
+- **Generate Series** — total series and events per series, event editor, per-event venue/organizer toggles, ticket type,
   attendees range, a date range (From/To, defaults to today through two weeks out), and a **Generate series**
   button, chunked via AJAX with a progress bar. Creates linked event groups where each event can have
   different venues/organizers.

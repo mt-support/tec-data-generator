@@ -74,6 +74,7 @@ class Cleanup {
 			foreach ( $ids as $id ) {
 				if ( wp_delete_post( $id, true ) ) {
 					$removed++;
+					$this->delete_orphan_post_meta( $id );
 				}
 			}
 		}
@@ -87,6 +88,7 @@ class Cleanup {
 			foreach ( $ids as $id ) {
 				if ( wp_delete_post( $id, true ) ) {
 					$removed++;
+					$this->delete_orphan_post_meta( $id );
 				}
 			}
 		}
@@ -148,6 +150,7 @@ class Cleanup {
 
 			if ( wp_delete_post( $post_id, true ) ) {
 				$removed++;
+				$this->delete_orphan_post_meta( (int) $post_id );
 			}
 		}
 
@@ -211,10 +214,14 @@ class Cleanup {
 	}
 
 	/**
-	 * With HPOS on, deleting an order removes its `shop_order_placehold` post but leaves the
-	 * `_billing_*` / `_shipping_*` post meta stored on that ID (seen with WooCommerce 11.3, for
-	 * orders made by the admin's Add Attendee too). Removes post meta for the ID only once no
-	 * post row is left, so nothing still in use is touched.
+	 * Removes post meta still stored on a deleted post's ID, only once no post row is left, so
+	 * nothing still in use is touched. Two cases leave such rows behind, both also for records made
+	 * in wp-admin:
+	 *
+	 * - With HPOS on, deleting an order removes its `shop_order_placehold` post but leaves the
+	 *   `_billing_*` / `_shipping_*` post meta on that ID (WooCommerce 11.3).
+	 * - Events Calendar Pro writes `_tribe_blocks_recurrence_rules` / `_exclusions` back onto a
+	 *   recurring event's ID while it is being deleted (Events Calendar Pro 7.8).
 	 */
 	private function delete_orphan_post_meta( int $post_id ): void {
 		global $wpdb;
@@ -274,7 +281,9 @@ class Cleanup {
 	private function query_ids( $post_type, int $limit, ?string $run_id ): array {
 		return get_posts( [
 			'post_type'        => $post_type,
-			'post_status'      => 'any',
+			// 'any' skips trashed posts. Events Calendar Pro trashes a recurring event's automatic
+			// series when the event is deleted, and a QA tester may trash generated posts by hand.
+			'post_status'      => [ 'any', 'trash' ],
 			'posts_per_page'   => $limit,
 			'fields'           => 'ids',
 			'meta_query'       => $this->meta_query( $run_id ),
@@ -309,7 +318,7 @@ class Cleanup {
 
 		$query = new \WP_Query( [
 			'post_type'        => $post_type,
-			'post_status'      => 'any',
+			'post_status'      => [ 'any', 'trash' ],
 			'posts_per_page'   => 1,
 			'fields'           => 'ids',
 			'meta_query'       => $meta_query,
