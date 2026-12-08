@@ -64,3 +64,23 @@
 .tec-data-generator-wrap [hidden] {
 	display: none !important;
 }
+
+/* One line of fields in a form-table cell. Core pulls `label input.small-text` up by 4px, which overlaps the line above, so that margin is reset in these rows. */
+.tec-data-generator-inline-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--tec-spacer-1, 8px) var(--tec-spacer-2, 12px);
+}
+
+.tec-data-generator-inline-fields + .tec-data-generator-inline-fields {
+	margin-top: var(--tec-spacer-1, 8px);
+}
+
+.tec-data-generator-inline-fields label input.small-text {
+	margin-top: 0;
+}
+
+.tec-data-generator-inline-fields .tec-data-generator-spinner {
+	margin: 0;
+}
