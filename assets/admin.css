@@ -64,3 +64,25 @@
 .tec-data-generator-wrap [hidden] {
 	display: none !important;
 }
+
+/* One line of fields in a form-table cell (e.g. Event ID + Quantity + button, then Capacity + Stock + checkboxes).
+ * Lines used to be split with <br>, but WP core's `label input.small-text { margin-top: -4px }` pulled the
+ * second line's inputs up into the first; the overlap is easy to see with WP 7.2's 40px inputs. */
+.tec-data-generator-inline-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--tec-spacer-1, 8px) var(--tec-spacer-2, 12px);
+}
+
+.tec-data-generator-inline-fields + .tec-data-generator-inline-fields {
+	margin-top: var(--tec-spacer-1, 8px);
+}
+
+.tec-data-generator-inline-fields label input.small-text {
+	margin-top: 0;
+}
+
+.tec-data-generator-inline-fields .tec-data-generator-spinner {
+	margin: 0;
+}

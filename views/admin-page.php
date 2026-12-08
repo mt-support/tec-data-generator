@@ -165,41 +165,49 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><label for="tec-data-generator-addrsvp-event-id"><?php esc_html_e( 'Add RSVP tickets — Event ID', 'tec-data-generator' ); ?></label></th>
 				<td>
-					<input type="number" id="tec-data-generator-addrsvp-event-id" min="1" step="1" class="small-text">
-					<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-quantity" value="1" min="1" step="1" class="small-text"></label>
-					<button type="button" class="button" id="tec-data-generator-addrsvp-btn"><?php esc_html_e( 'Add RSVP tickets', 'tec-data-generator' ); ?></button>
-					<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addrsvp-spinner"></span>
-					<br>
-					<label><?php esc_html_e( 'Capacity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-capacity" min="0" step="1" class="small-text"></label>
-					<?php if ( ! \TEC\DataGenerator\Plugin_Availability::has_rsvp_v2() ) : ?>
-					<label><?php esc_html_e( 'Stock', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-stock" min="0" step="1" class="small-text"></label>
-					<?php endif; ?>
-					<label><input type="checkbox" id="tec-data-generator-addrsvp-unlimited"> <?php esc_html_e( 'Unlimited capacity', 'tec-data-generator' ); ?></label>
+					<div class="tec-data-generator-inline-fields">
+						<input type="number" id="tec-data-generator-addrsvp-event-id" min="1" step="1" class="small-text">
+						<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-quantity" value="1" min="1" step="1" class="small-text"></label>
+						<button type="button" class="button" id="tec-data-generator-addrsvp-btn"><?php esc_html_e( 'Add RSVP tickets', 'tec-data-generator' ); ?></button>
+						<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addrsvp-spinner"></span>
+					</div>
+					<div class="tec-data-generator-inline-fields">
+						<label><?php esc_html_e( 'Capacity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-capacity" min="0" step="1" class="small-text"></label>
+						<?php if ( ! \TEC\DataGenerator\Plugin_Availability::has_rsvp_v2() ) : ?>
+						<label><?php esc_html_e( 'Stock', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addrsvp-stock" min="0" step="1" class="small-text"></label>
+						<?php endif; ?>
+						<label><input type="checkbox" id="tec-data-generator-addrsvp-unlimited"> <?php esc_html_e( 'Unlimited capacity', 'tec-data-generator' ); ?></label>
+					</div>
 					<p class="description"><?php esc_html_e( 'Leave capacity empty for a random 20–200. Stock defaults to the capacity (V1 RSVP only: the V2 RSVP editor has no stock field).', 'tec-data-generator' ); ?></p>
 				</td>
 			</tr>
 			<tr>
 				<th><label for="tec-data-generator-addtickets-event-id"><?php esc_html_e( 'Add paid tickets — Event ID', 'tec-data-generator' ); ?></label></th>
 				<td>
-					<input type="number" id="tec-data-generator-addtickets-event-id" min="1" step="1" class="small-text">
-					<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-quantity" value="1" min="1" step="1" class="small-text"></label>
-					<button type="button" class="button" id="tec-data-generator-addtickets-btn"><?php esc_html_e( 'Add paid tickets', 'tec-data-generator' ); ?></button>
-					<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addtickets-spinner"></span>
-					<br>
-					<label><?php esc_html_e( 'Capacity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-capacity" min="0" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Stock', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-stock" min="0" step="1" class="small-text"></label>
-					<label><input type="checkbox" id="tec-data-generator-addtickets-unlimited"> <?php esc_html_e( 'Unlimited capacity', 'tec-data-generator' ); ?></label>
-					<label><input type="checkbox" id="tec-data-generator-addtickets-shared"> <?php esc_html_e( 'Shared capacity', 'tec-data-generator' ); ?></label>
+					<div class="tec-data-generator-inline-fields">
+						<input type="number" id="tec-data-generator-addtickets-event-id" min="1" step="1" class="small-text">
+						<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-quantity" value="1" min="1" step="1" class="small-text"></label>
+						<button type="button" class="button" id="tec-data-generator-addtickets-btn"><?php esc_html_e( 'Add paid tickets', 'tec-data-generator' ); ?></button>
+						<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addtickets-spinner"></span>
+					</div>
+					<div class="tec-data-generator-inline-fields">
+						<label><?php esc_html_e( 'Capacity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-capacity" min="0" step="1" class="small-text"></label>
+						<label><?php esc_html_e( 'Stock', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addtickets-stock" min="0" step="1" class="small-text"></label>
+						<label><input type="checkbox" id="tec-data-generator-addtickets-unlimited"> <?php esc_html_e( 'Unlimited capacity', 'tec-data-generator' ); ?></label>
+						<label><input type="checkbox" id="tec-data-generator-addtickets-shared"> <?php esc_html_e( 'Shared capacity', 'tec-data-generator' ); ?></label>
+					</div>
 					<p class="description"><?php esc_html_e( 'Leave capacity empty for a random 20–200. Stock defaults to the capacity. With shared capacity, Capacity sets the event\'s shared capacity when it has none yet; otherwise the ticket joins the existing pool.', 'tec-data-generator' ); ?></p>
 				</td>
 			</tr>
 			<tr>
 				<th><label for="tec-data-generator-addattendees-ticket-id"><?php esc_html_e( 'Add attendees — Ticket ID', 'tec-data-generator' ); ?></label></th>
 				<td>
-					<input type="number" id="tec-data-generator-addattendees-ticket-id" min="1" step="1" class="small-text">
-					<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addattendees-quantity" value="1" min="1" step="1" class="small-text"></label>
-					<button type="button" class="button" id="tec-data-generator-addattendees-btn"><?php esc_html_e( 'Add attendees', 'tec-data-generator' ); ?></button>
-					<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addattendees-spinner"></span>
+					<div class="tec-data-generator-inline-fields">
+						<input type="number" id="tec-data-generator-addattendees-ticket-id" min="1" step="1" class="small-text">
+						<label><?php esc_html_e( 'Quantity', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-addattendees-quantity" value="1" min="1" step="1" class="small-text"></label>
+						<button type="button" class="button" id="tec-data-generator-addattendees-btn"><?php esc_html_e( 'Add attendees', 'tec-data-generator' ); ?></button>
+						<span class="spinner tec-data-generator-spinner" id="tec-data-generator-addattendees-spinner"></span>
+					</div>
 				</td>
 			</tr>
 		</table>
