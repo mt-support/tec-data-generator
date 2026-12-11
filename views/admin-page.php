@@ -97,6 +97,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<?php endforeach; ?>
 			</tbody>
 		</table>
+		<p>
+			<label for="tec-data-generator-counts-run"><?php esc_html_e( 'Only this run ID (optional)', 'tec-data-generator' ); ?></label>
+			<input type="text" id="tec-data-generator-counts-run" class="regular-text" placeholder="run_20260715_153000_ab12cd">
+			<button type="button" class="button" id="tec-data-generator-counts-btn"><?php esc_html_e( 'Update counts', 'tec-data-generator' ); ?></button>
+			<span class="spinner tec-data-generator-spinner" id="tec-data-generator-counts-spinner"></span>
+		</p>
+		<p class="description"><?php esc_html_e( 'Each generation shows its run ID when it finishes. Leave this empty to count every run.', 'tec-data-generator' ); ?></p>
 	</section>
 	<section class="tec-data-generator-section">
 		<h2><?php esc_html_e( 'Scenario (recommended)', 'tec-data-generator' ); ?></h2>
@@ -119,8 +126,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Attendees per RSVP', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-scenario-min-attendees" value="1" min="1" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-scenario-max-attendees" value="20" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-scenario-min-attendees" aria-label="<?php esc_attr_e( 'Minimum attendees per RSVP', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-scenario-max-attendees" aria-label="<?php esc_attr_e( 'Maximum attendees per RSVP', 'tec-data-generator' ); ?>" value="20" min="1" step="1" class="small-text"></label>
 				</td>
 			</tr>
 			<tr>
@@ -224,15 +231,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Container', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-events-container" value="event" checked> <?php esc_html_e( 'Event', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Container', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-events-container" value="event" checked> <?php esc_html_e( 'Event', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Editor', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-events-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-events-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Editor', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-events-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-events-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
@@ -297,39 +310,48 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Container (new only)', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-tickets-container" value="event" checked> <?php esc_html_e( 'Event', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-tickets-container" value="page"> <?php esc_html_e( 'Page', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Container (new only)', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-tickets-container" value="event" checked> <?php esc_html_e( 'Event', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-tickets-container" value="page"> <?php esc_html_e( 'Page', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-tickets-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-tickets-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?><?php if ( empty( $plugin_availability['has_event_tickets'] ) ) : ?> (<?php esc_html_e( 'requires Event Tickets', 'tec-data-generator' ); ?>)<?php endif; ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-tickets-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-tickets-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?><?php if ( empty( $plugin_availability['has_event_tickets'] ) ) : ?> (<?php esc_html_e( 'requires Event Tickets', 'tec-data-generator' ); ?>)<?php endif; ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Tickets per container (new only)', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-min" value="1" min="1" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-max" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-min" aria-label="<?php esc_attr_e( 'Minimum tickets per container', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-max" aria-label="<?php esc_attr_e( 'Maximum tickets per container', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Attendees per ticket', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-min-attendees" value="1" min="1" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-max-attendees" value="20" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-min-attendees" aria-label="<?php esc_attr_e( 'Minimum attendees per ticket', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-tickets-max-attendees" aria-label="<?php esc_attr_e( 'Maximum attendees per ticket', 'tec-data-generator' ); ?>" value="20" min="1" step="1" class="small-text"></label>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Editor (new only)', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-tickets-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-tickets-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Editor (new only)', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-tickets-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-tickets-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
@@ -391,9 +413,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Event editor', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-series-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-series-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Event editor', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-series-editor" value="classic" <?php checked( 'classic', $default_editor ); ?>> <?php esc_html_e( 'Classic', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-series-editor" value="block" <?php checked( 'block', $default_editor ); ?>> <?php esc_html_e( 'Block', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
@@ -407,18 +432,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-series-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-series-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-series-ticket-type" value="none"> <?php esc_html_e( 'None', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-series-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-series-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-series-ticket-type" value="none"> <?php esc_html_e( 'None', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Attendees per ticket', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-series-min-attendees" value="1" min="1" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-series-max-attendees" value="20" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-series-min-attendees" aria-label="<?php esc_attr_e( 'Minimum attendees per ticket', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-series-max-attendees" aria-label="<?php esc_attr_e( 'Maximum attendees per ticket', 'tec-data-generator' ); ?>" value="20" min="1" step="1" class="small-text"></label>
 				</td>
 			</tr>
 			<tr>
@@ -458,18 +486,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 			<tr>
 				<th><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><input type="radio" name="tec-data-generator-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?></label>
-					&nbsp;&nbsp;
-					<label><input type="radio" name="tec-data-generator-ticket-type" value="none"> <?php esc_html_e( 'None', 'tec-data-generator' ); ?></label>
+					<fieldset>
+						<legend class="screen-reader-text"><span><?php esc_html_e( 'Ticket type', 'tec-data-generator' ); ?></span></legend>
+						<label><input type="radio" name="tec-data-generator-ticket-type" value="rsvp" checked <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'RSVP', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-ticket-type" value="paid" <?php disabled( empty( $plugin_availability['has_event_tickets'] ) ); ?>> <?php esc_html_e( 'Paid', 'tec-data-generator' ); ?></label>
+						&nbsp;&nbsp;
+						<label><input type="radio" name="tec-data-generator-ticket-type" value="none"> <?php esc_html_e( 'None', 'tec-data-generator' ); ?></label>
+					</fieldset>
 				</td>
 			</tr>
 			<tr>
 				<th><?php esc_html_e( 'Attendees per ticket', 'tec-data-generator' ); ?></th>
 				<td>
-					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-min-attendees" value="1" min="1" step="1" class="small-text"></label>
-					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-max-attendees" value="20" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Min', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-min-attendees" aria-label="<?php esc_attr_e( 'Minimum attendees per ticket', 'tec-data-generator' ); ?>" value="1" min="1" step="1" class="small-text"></label>
+					<label><?php esc_html_e( 'Max', 'tec-data-generator' ); ?> <input type="number" id="tec-data-generator-max-attendees" aria-label="<?php esc_attr_e( 'Maximum attendees per ticket', 'tec-data-generator' ); ?>" value="20" min="1" step="1" class="small-text"></label>
 				</td>
 			</tr>
 			<tr>

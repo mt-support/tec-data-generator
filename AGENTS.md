@@ -65,7 +65,8 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     `rest_do_request()` to `POST /tribe/tickets/v1/rsvp/v2/order` with step `success`, as a guest unless the
     site requires a login. That gives the `free` gateway, the order hash, currency and subtotal and the
     "hide me from the list" choice a real RSVP has; a manual order has none of them. When the RSVP isn't open
-    (past events), visitors can't RSVP, so the attendee falls back to the admin's Add Attendee path.
+    (past events) or its post isn't visible to visitors (draft, scheduled, private, password protected),
+    visitors can't RSVP, so the attendee falls back to the admin's Add Attendee path.
     Event Tickets sets and clears its cart cookie on every RSVP; `Generator::restore_cookie_headers()` drops
     those `Set-Cookie` headers afterwards, or an admin request making dozens of RSVPs gets a 502 from nginx
     ("upstream sent too big header"). It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
@@ -179,8 +180,11 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   - **WooCommerce orders are tagged through WooCommerce** (`Generator::tag_wc_order()`, `$order->update_meta_data()`),
     because with HPOS they don't live in `wp_posts`. A WooCommerce attendee links to its order by the
     `_tribe_wooticket_order` meta, not by `post_parent` (unlike a Tickets Commerce attendee). `Cleanup` finds
-    them with `wc_get_orders()` and deletes them with `$order->delete( true )`, never `wp_delete_post()`, then
-    removes the billing/shipping post meta WooCommerce leaves on the placeholder ID.
+    them with `wc_get_orders()` when HPOS is on and with `get_posts()` when it's off: on the legacy posts
+    store `wc_get_orders()` ignores `meta_query` and returns every order on the site. It checks the tag (and
+    run ID) again on each order right before deleting it; never drop that check. It deletes them with
+    `$order->delete( true )`, never `wp_delete_post()`, then removes the billing/shipping post meta
+    WooCommerce leaves on the placeholder ID.
   - **Every `tribe_events` query in `Cleanup` sets `tribe_suppress_query_filters`** (fixed 2026-12-04).
     Outside wp-admin (WP-CLI, Action Scheduler), `Tribe__Events__Query::parse_query()` adds
     `_EventEndDate >= now` to any `tribe_events` query, and `suppress_filters` doesn't stop it, so
@@ -228,11 +232,21 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
     `TIME_BUDGET` (20 s); the browser or Action Scheduler then sends the next request. A unit's cost depends on
     its tickets and attendees: since V2 RSVP attendees became real RSVP orders (~0.25 s each), 25 units could
     take minutes, and `start()`'s synchronous first chunk didn't return before the request was killed. The unit
-    counts (`chunk_size`, `CHUNK_SIZE`) stay as upper bounds.
+    counts (`chunk_size`, `CHUNK_SIZE`) stay as upper bounds. The add RSVP/tickets/attendees handlers and
+    "Generate Tickets" on an existing event go through `chunked_request_handler()` too (fixed 2026-12-11; they
+    ran in one request). A callback whose unit isn't done yet returns `false`: an existing event's ticket is
+    one step and each of its attendees another.
+  - **Performance guards wrap the whole loop, once** (fixed 2026-12-11): a loop of `generate_batch( 1 )` calls
+    goes inside `Generator::run_with_performance_guards()`, whose inner calls then do nothing. Otherwise every
+    unit flushed the whole object cache and recounted terms and comments.
   - **One chain of scenario actions** (fixed 2026-12-05): `start()` doesn't queue an action before its
     synchronous first chunk; `process_chunk()` queues the next one. Queuing in both made two chains, and with
     two queue runners active at once (WP-CLI or system cron beside the site's own) both generated the same
-    units: a 218-unit run came out with 25 duplicate containers. Keep exactly one pending action per job.
+    units: a 218-unit run came out with 25 duplicate containers. Keep exactly one pending action per job:
+    always queue through `Scenario_Job::queue_chunk()`, which checks for a pending one first.
+  - **A chunk that finds the lock taken queues itself again** after `RETRY_DELAY` seconds (fixed 2026-12-11).
+    The chunk holding the lock only queues the next one for its own job, so after cancelling a scenario
+    mid-chunk and starting another, the new job stayed at 0 units.
 - **Every operation is on both surfaces** (checked 2026-12-05; the README's "wp-admin and WP-CLI side by
   side" table lists them). A new command or flag gets its admin field in the same change, and the other way
   round. `--batch-size` stays CLI-only: the admin page sizes its own requests (see above).
@@ -339,11 +353,11 @@ includes/class-generator.php # creation logic: generate_batch() units, generate_
 includes/class-cleanup.php   # the one place deletion logic lives
 includes/class-migration.php # wraps stellarwp/migrations to run/revert rsvp-to-tc, with status guards
 includes/class-scenario-job.php # background (Action Scheduler) scenario job for the admin page
-includes/class-cli.php       # `wp tec-data-generator generate|scenario|generate-events|generate-tickets|generate-series|add-rsvp|add-tickets|add-attendees|cleanup|migrate|revert`
+includes/class-cli.php       # `wp tec-data-generator generate|scenario|generate-events|generate-tickets|generate-series|add-rsvp|add-tickets|add-attendees|status|cleanup|migrate|revert`
 includes/class-admin.php     # Tools > TEC Data Generator page (also enqueues tribe-common-admin for TEC CSS vars, guarded)
-includes/class-ajax.php      # chunked generate/generate-events/generate-tickets/generate-series/cleanup AJAX + scenario schedule/status + migration run/revert/status
-views/admin-page.php         # admin page markup (Scenario, Add-to-existing, Generate Events, Generate Tickets, Generate Series, Cleanup, Migration sections)
-assets/admin.js, admin.css   # vanilla JS: chunk loops (generate/events/tickets/series/cleanup), status polling (scenario/migration), no build step; CSS uses TEC admin variables with fallbacks
+includes/class-ajax.php      # chunked generate/generate-events/generate-tickets/generate-series/add-rsvp/add-tickets/add-attendees/cleanup AJAX + status + scenario schedule/status + migration run/revert/status
+views/admin-page.php         # admin page markup (Plugin status, Currently generated, Scenario, Add-to-existing, Generate Events, Generate Tickets, Generate Series, Generate mixed content, Cleanup, Migration, CLI reference sections)
+assets/admin.js, admin.css   # vanilla JS: chunk loops (generate/events/tickets/series/add-ons/cleanup), status polling (scenario/migration), no build step; CSS uses TEC admin variables with fallbacks
 ```
 
 ## Verifying changes

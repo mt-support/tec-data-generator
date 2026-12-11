@@ -312,7 +312,8 @@ wp tec-data-generator status --format=json
 
 Shows what the admin page's **Plugin status**, **Currently generated** and **Migration controls** sections
 show: the related plugins and their versions, whether RSVPs are V1 or V2, the `rsvp-to-tc` migration's status,
-and how many records of each kind this tool has generated.
+and how many records of each kind this tool has generated. To count one run on the admin page, fill in **Only this
+run ID** under **Currently generated** and click **Update counts**.
 
 ### `migrate` / `revert`
 
@@ -388,7 +389,7 @@ timeout. WP-CLI has no such limit and is faster for large runs.
 | Series | **Generate Series** | `generate-series` |
 | RSVPs, paid tickets or attendees on existing content | **Add to existing content** | `add-rsvp`, `add-tickets`, `add-attendees` |
 | Delete everything, or one run | **Cleanup** (optional run ID) | `cleanup [--run]` |
-| Plugins, RSVP version, generated counts | **Plugin status**, **Currently generated** | `status` |
+| Plugins, RSVP version, generated counts (all, or one run) | **Plugin status**, **Currently generated** (optional run ID) | `status [--run]` |
 | `rsvp-to-tc` migration | **Migration controls** | `migrate`, `revert`, `status` |
 
 Every option is on both, except `--batch-size`: the admin page sizes its own requests.

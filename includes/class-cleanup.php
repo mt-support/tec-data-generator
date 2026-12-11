@@ -205,13 +205,31 @@ class Cleanup {
 		foreach ( $this->query_wc_order_ids( $limit, $run_id ) as $order_id ) {
 			$order = wc_get_order( $order_id );
 
-			if ( $order && $order->delete( true ) ) {
+			if ( ! $order || ! $this->is_generated_wc_order( $order, $run_id ) ) {
+				continue;
+			}
+
+			if ( $order->delete( true ) ) {
 				$removed++;
 				$this->delete_orphan_post_meta( $order_id );
 			}
 		}
 
 		return $removed;
+	}
+
+	/**
+	 * Whether an order carries the generated marker (and the run ID, when cleaning up one run). Checked on
+	 * each order right before it's deleted, so a query that returns the wrong orders can't delete real ones.
+	 *
+	 * @param \WC_Abstract_Order $order
+	 */
+	private function is_generated_wc_order( $order, ?string $run_id ): bool {
+		if ( '1' !== (string) $order->get_meta( Data::GENERATED_META_KEY ) ) {
+			return false;
+		}
+
+		return ! $run_id || $run_id === (string) $order->get_meta( Data::RUN_ID_META_KEY );
 	}
 
 	/**
@@ -235,8 +253,9 @@ class Cleanup {
 	}
 
 	/**
-	 * IDs of generated WooCommerce orders, through `wc_get_orders()` so it works with HPOS on or
-	 * off (`get_posts()` can't see HPOS orders).
+	 * IDs of generated WooCommerce orders. With HPOS on, through `wc_get_orders()`, since `get_posts()`
+	 * can't see orders in the HPOS tables. With HPOS off, orders are posts and `get_posts()` finds them:
+	 * there, `wc_get_orders()` ignores `meta_query` and returns every order on the site.
 	 *
 	 * @param int $limit -1 for all.
 	 *
@@ -247,6 +266,10 @@ class Cleanup {
 			return [];
 		}
 
+		if ( ! $this->wc_orders_use_hpos() ) {
+			return array_map( 'intval', $this->query_ids( 'shop_order', $limit, $run_id ) );
+		}
+
 		return array_map( 'intval', wc_get_orders( [
 			'limit'      => $limit,
 			'status'     => 'any',
@@ -254,6 +277,15 @@ class Cleanup {
 			'return'     => 'ids',
 			'meta_query' => $this->meta_query( $run_id ),
 		] ) );
+	}
+
+	/**
+	 * Whether WooCommerce keeps its orders in the HPOS tables rather than in posts.
+	 */
+	private function wc_orders_use_hpos(): bool {
+		$order_util = '\Automattic\WooCommerce\Utilities\OrderUtil';
+
+		return class_exists( $order_util ) && $order_util::custom_orders_table_usage_is_enabled();
 	}
 
 	/**
