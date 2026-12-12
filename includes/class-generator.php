@@ -67,6 +67,13 @@ class Generator {
 	 */
 	private $image_pool = [];
 
+	/**
+	 * Whether the performance guards are on (see run_with_performance_guards()).
+	 *
+	 * @var bool
+	 */
+	private $guarded = false;
+
 	public function __construct( string $run_id ) {
 		$this->run_id = $run_id;
 	}
@@ -344,9 +351,12 @@ class Generator {
 	 * visitor does (`create_rsvp_v2_attendee()`), paid ones are added the way the admin's Add Attendee
 	 * does (`create_provider_attendee()`).
 	 *
+	 * @param int $offset Index of the first attendee, when a chunked caller adds them over several calls:
+	 *                    it's part of each attendee's email, which would repeat otherwise.
+	 *
 	 * @return int[] Created attendee IDs.
 	 */
-	public function add_attendees( int $ticket_id, int $quantity ): array {
+	public function add_attendees( int $ticket_id, int $quantity, int $offset = 0 ): array {
 		$attendee_ids = [];
 		$ticket_post  = get_post( $ticket_id );
 
@@ -362,7 +372,7 @@ class Generator {
 			return [];
 		}
 
-		for ( $i = 0; $i < $quantity; $i++ ) {
+		for ( $i = $offset; $i < $offset + $quantity; $i++ ) {
 			try {
 				$attendee_id = $is_v1_rsvp
 					? $this->create_single_attendee( $ticket_id, $event_id, md5( uniqid( "adhoc-{$ticket_id}-{$i}", true ) ), $this->random_rsvp_status( $ticket_id ), $i )
@@ -1413,7 +1423,7 @@ class Generator {
 			// as registered post meta through the REST API. That's the key the RSVP form and the
 			// rsvp-to-tc migration read; ticket_add() only writes `_tribe_rsvp_show_not_going`.
 			if ( $ticket_id && ! empty( $ticket['show_not_going'] ) ) {
-				update_post_meta( $ticket_id, RSVP_V2::SHOW_NOT_GOING_META_KEY, 1 );
+				update_post_meta( $ticket_id, tribe( 'tickets.rsvp' )->show_not_going, 1 );
 			}
 
 			return $ticket_id;
@@ -1484,9 +1494,9 @@ class Generator {
 	 * doesn't: the `free` gateway, the order hash, currency and subtotal, the RSVP answer in the
 	 * order items, and the "hide me from the attendee list" choice the form leaves ticked.
 	 *
-	 * When the RSVP isn't open (its sale window is over or hasn't started), visitors can't
-	 * RSVP, so the attendee is added the way the admin's Add Attendee does instead
-	 * (create_provider_attendee()). When it's sold out, no attendee is made: more attendees
+	 * When the RSVP isn't open (its sale window is over or hasn't started) or visitors can't see its
+	 * event (a draft, scheduled, private or password-protected one), they can't RSVP, so the attendee is
+	 * added the way the admin's Add Attendee does instead (create_provider_attendee()). When it's sold out, no attendee is made: more attendees
 	 * than the RSVP's capacity are asked for, fewer come back.
 	 *
 	 * @param string $status 'yes' or 'no'.
@@ -1497,7 +1507,7 @@ class Generator {
 		$post_id = $this->event_for_ticket( $ticket_id, false );
 		$ticket  = $post_id ? Tickets_Commerce::get_instance()->get_ticket( $post_id, $ticket_id ) : null;
 
-		if ( ! $ticket || ! $ticket->date_in_range() ) {
+		if ( ! $ticket || ! $ticket->date_in_range() || ! $this->visitors_can_see( $post_id ) ) {
 			return $this->create_provider_attendee( $ticket_id, $sub_seq, $status );
 		}
 
@@ -1609,6 +1619,14 @@ class Generator {
 		}
 
 		return $attendee_id;
+	}
+
+	/**
+	 * Whether visitors can see a post. The RSVP request renders nothing, and makes no attendee, when they
+	 * can't.
+	 */
+	private function visitors_can_see( int $post_id ): bool {
+		return 'publish' === get_post_status( $post_id ) && ! post_password_required( $post_id );
 	}
 
 	/**
@@ -1749,6 +1767,12 @@ class Generator {
 			require_once ABSPATH . 'wp-admin/includes/class-wp-screen.php';
 		}
 
+		// From the second call on, WP_Screen::get() calls get_current_screen(), and so may code that runs
+		// because is_admin() is now true. Neither WP-Cron nor WP-CLI loads this file.
+		if ( ! function_exists( 'get_current_screen' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/screen.php';
+		}
+
 		$previous                  = $GLOBALS['current_screen'] ?? null;
 		$GLOBALS['current_screen'] = \WP_Screen::get( 'tribe_events_page_tickets-attendees' );
 
@@ -1807,7 +1831,9 @@ class Generator {
 	 * any other RSVP is "going": visitors can't answer anything else.
 	 */
 	private function random_rsvp_status( int $ticket_id ): string {
-		if ( ! tribe_is_truthy( get_post_meta( $ticket_id, RSVP_V2::SHOW_NOT_GOING_META_KEY, true ) ) ) {
+		// The V1 RSVP class holds the key both versions use. RSVP_V2 only exists from Event Tickets 5.30, and
+		// V1 RSVPs go through here too.
+		if ( ! tribe_is_truthy( get_post_meta( $ticket_id, tribe( 'tickets.rsvp' )->show_not_going, true ) ) ) {
 			return 'yes';
 		}
 
@@ -2096,11 +2122,20 @@ class Generator {
 	/**
 	 * Wraps a bulk-insert callback with WordPress's own bulk-import performance guards.
 	 *
+	 * A call inside another one adds nothing, so a caller that generates one unit at a time wraps its
+	 * whole loop: the object cache is then flushed, and terms and comments recounted, once at its end.
+	 *
 	 * @template T
 	 * @param callable():T $callback
 	 * @return T
 	 */
-	private function run_with_performance_guards( callable $callback ) {
+	public function run_with_performance_guards( callable $callback ) {
+		if ( $this->guarded ) {
+			return $callback();
+		}
+
+		$this->guarded = true;
+
 		wp_defer_term_counting( true );
 		wp_defer_comment_counting( true );
 		wp_suspend_cache_invalidation( true );
@@ -2108,6 +2143,8 @@ class Generator {
 		try {
 			return $callback();
 		} finally {
+			$this->guarded = false;
+
 			wp_suspend_cache_invalidation( false );
 			wp_defer_term_counting( false );
 			wp_defer_comment_counting( false );

@@ -16,6 +16,11 @@ class Scenario_Job {
 	const CHUNK_SIZE  = 25;
 
 	/**
+	 * Seconds before a chunk that found the chunk lock taken tries again.
+	 */
+	const RETRY_DELAY = 10;
+
+	/**
 	 * Prefix of the MySQL named lock a chunk holds while it runs (see lock_name()). The database
 	 * releases it when the chunk's connection closes, so it also goes away when PHP is killed.
 	 */
@@ -181,17 +186,32 @@ class Scenario_Job {
 	 * Any exception marks the job failed instead of endlessly rescheduling.
 	 */
 	public function process_chunk(): void {
-		$job = self::get();
+		$job = self::get_live();
 
 		if ( ! is_array( $job ) || 'running' !== $job['status'] ) {
 			return;
 		}
 
-		// Held for the whole chunk, so is_stalled() can tell a live chunk from a killed one. When another
-		// chunk already holds it, that chunk queues the next one: this one has nothing to do.
+		// Held for the whole chunk, so is_stalled() can tell a live chunk from a killed one.
 		$locked = self::lock();
 
 		if ( false === $locked ) {
+			// Another chunk holds it. That chunk queues the next one only for its own job: when a scenario is
+			// cancelled and a new one started while a chunk runs, nothing else would pick the new job up.
+			self::queue_chunk( self::RETRY_DELAY );
+
+			return;
+		}
+
+		// Read again now that no other chunk can change it: one may have saved the job while this one was
+		// getting the lock.
+		$job = self::get_live();
+
+		if ( ! is_array( $job ) || 'running' !== $job['status'] ) {
+			if ( $locked ) {
+				self::unlock();
+			}
+
 			return;
 		}
 
@@ -218,41 +238,44 @@ class Scenario_Job {
 				$generator = new Generator( $job['run_id'] );
 				$deadline  = microtime( true ) + Ajax::TIME_BUDGET;
 
-				// One unit at a time, stopping once the time budget is used (see Ajax::TIME_BUDGET).
-				for ( $i = 0; $i < $chunk; $i++ ) {
-					$result = $generator->generate_batch( 1, $job['done'], [
-						'min_attendees'      => $job['min_attendees'],
-						'max_attendees'      => $job['max_attendees'],
-						'min_rsvps_per_unit' => $job['min_rsvps'],
-						'max_rsvps_per_unit' => $job['max_rsvps'],
-						'with_venues'        => $job['with_venues'] ?? false,
-						'with_organizers'    => $job['with_organizers'] ?? false,
-						'date_start'         => $job['date_start'] ?? '',
-						'date_end'           => $job['date_end'] ?? '',
-					] );
+				// One unit at a time, stopping once the time budget is used (see Ajax::TIME_BUDGET). The
+				// performance guards wrap the whole loop, so the object cache is flushed once per chunk.
+				$generator->run_with_performance_guards( static function () use ( $generator, $chunk, $deadline, &$job ) {
+					for ( $i = 0; $i < $chunk; $i++ ) {
+						$result = $generator->generate_batch( 1, $job['done'], [
+							'min_attendees'      => $job['min_attendees'],
+							'max_attendees'      => $job['max_attendees'],
+							'min_rsvps_per_unit' => $job['min_rsvps'],
+							'max_rsvps_per_unit' => $job['max_rsvps'],
+							'with_venues'        => $job['with_venues'] ?? false,
+							'with_organizers'    => $job['with_organizers'] ?? false,
+							'date_start'         => $job['date_start'] ?? '',
+							'date_end'           => $job['date_end'] ?? '',
+						] );
 
-					$job['post_ids']        = array_merge( $job['post_ids'], $result['post_ids'] );
-					$job['ticket_total']   += count( $result['ticket_ids'] );
-					$job['attendee_total'] += count( $result['attendee_ids'] );
-					++$job['done'];
+						$job['post_ids']        = array_merge( $job['post_ids'], $result['post_ids'] );
+						$job['ticket_total']   += count( $result['ticket_ids'] );
+						$job['attendee_total'] += count( $result['attendee_ids'] );
+						++$job['done'];
 
-					if ( microtime( true ) >= $deadline ) {
-						break;
+						if ( microtime( true ) >= $deadline ) {
+							break;
+						}
 					}
-				}
+				} );
 			}
 
 			// A cancel request (or a new scenario) may have replaced the option while this chunk's
 			// generate_batch() call was running. Re-check the live state before persisting or
 			// rescheduling, so an in-flight chunk can't resurrect a cancelled job or stomp a newer one.
-			$current = self::get();
+			$current = self::get_live();
 			if ( ! is_array( $current ) || 'running' !== $current['status'] || $current['run_id'] !== $job['run_id'] ) {
 				return;
 			}
 
 			if ( $job['done'] < $job['total'] ) {
 				self::save( $job );
-				as_enqueue_async_action( self::AS_HOOK, [], self::AS_GROUP );
+				self::queue_chunk();
 
 				return;
 			}
@@ -273,7 +296,7 @@ class Scenario_Job {
 			self::save( $job );
 		} catch ( \Throwable $e ) {
 			// Same cancel/replace race as above: don't resurrect a cancelled (or superseded) job as "failed".
-			$current = self::get();
+			$current = self::get_live();
 			if ( is_array( $current ) && 'running' === $current['status'] && $current['run_id'] === $job['run_id'] ) {
 				$job['status'] = 'failed';
 				$job['error']  = $e->getMessage();
@@ -288,6 +311,48 @@ class Scenario_Job {
 				self::unlock();
 			}
 		}
+	}
+
+	/**
+	 * The job as it is in the database now. An Action Scheduler runner is one long process, and another
+	 * request may have changed the job since this one last read it.
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	private static function get_live(): ?array {
+		wp_cache_delete( self::OPTION_KEY, 'options' );
+
+		return self::get();
+	}
+
+	/**
+	 * Queues the next chunk, unless one is already waiting: a job has one pending action at a time (see
+	 * start()). `as_has_scheduled_action()` can't tell, since it also counts the action running right now.
+	 *
+	 * @param int $delay Seconds to wait before it can run.
+	 */
+	private static function queue_chunk( int $delay = 0 ): void {
+		$pending = as_get_scheduled_actions(
+			[
+				'hook'     => self::AS_HOOK,
+				'group'    => self::AS_GROUP,
+				'status'   => \ActionScheduler_Store::STATUS_PENDING,
+				'per_page' => 1,
+			],
+			'ids'
+		);
+
+		if ( $pending ) {
+			return;
+		}
+
+		if ( $delay ) {
+			as_schedule_single_action( time() + $delay, self::AS_HOOK, [], self::AS_GROUP );
+
+			return;
+		}
+
+		as_enqueue_async_action( self::AS_HOOK, [], self::AS_GROUP );
 	}
 
 	private static function save( array $job ): void {

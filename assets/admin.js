@@ -16,6 +16,9 @@
 	var mixedProgressFill = mixedProgress ? mixedProgress.querySelector( '.tec-data-generator-progress-fill' ) : null;
 	var mixedProgressLabel = mixedProgress ? mixedProgress.querySelector( '.tec-data-generator-progress-label' ) : null;
 	var mixedNoticeEl = document.getElementById( 'tec-data-generator-mixed-notice' );
+	var countsRunEl = document.getElementById( 'tec-data-generator-counts-run' );
+	var countsBtn = document.getElementById( 'tec-data-generator-counts-btn' );
+	var countsSpinner = document.getElementById( 'tec-data-generator-counts-spinner' );
 	var cleanupRunEl = document.getElementById( 'tec-data-generator-cleanup-run' );
 
 	// Split sections: Generate Events (containers only) and Generate Tickets (with attendees).
@@ -50,6 +53,11 @@
 	var scenarioNoticeEl = document.getElementById( 'tec-data-generator-scenario-notice' );
 	var scenarioPollTimer = null;
 
+	// "Generate scenario" is off while a scenario runs in the background, and while this page generates or
+	// cleans up.
+	var scenarioRunning = false;
+	var pageBusy = false;
+
 	var runMigrationBtn = document.getElementById( 'tec-data-generator-run-migration-btn' );
 	var revertMigrationBtn = document.getElementById( 'tec-data-generator-revert-migration-btn' );
 	var migrationStatusEl = document.getElementById( 'tec-data-generator-migration-status' );
@@ -79,6 +87,25 @@
 			return;
 		}
 		el.classList.toggle( 'is-active', !! active );
+	}
+
+	function updateScenarioControls() {
+		if ( scenarioBtn ) {
+			scenarioBtn.disabled = scenarioRunning || pageBusy;
+		}
+		if ( scenarioTypeSelect ) {
+			scenarioTypeSelect.disabled = scenarioRunning;
+		}
+	}
+
+	function setScenarioRunning( running ) {
+		scenarioRunning = running;
+		updateScenarioControls();
+	}
+
+	function setPageBusy( busy ) {
+		pageBusy = busy;
+		updateScenarioControls();
 	}
 
 	// Shows/hides one of the notice boxes (styled like WP admin notices) with a success/error/
@@ -130,8 +157,11 @@
 		}
 	}
 
+	// Counts of generated records, of one run when its ID is filled in, like `status --run`.
 	function refreshCounts() {
-		postAjax( TecDataGenerator.actions.status ).then( function ( res ) {
+		return postAjax( TecDataGenerator.actions.status, {
+			run: countsRunEl ? countsRunEl.value.trim() : '',
+		} ).then( function ( res ) {
 			if ( ! res || ! res.success ) {
 				return;
 			}
@@ -140,6 +170,18 @@
 				if ( cell ) {
 					cell.textContent = res.data[ kind ];
 				}
+			} );
+		} );
+	}
+
+	if ( countsBtn ) {
+		countsBtn.addEventListener( 'click', function () {
+			countsBtn.disabled = true;
+			setSpinner( countsSpinner, true );
+
+			refreshCounts().finally( function () {
+				countsBtn.disabled = false;
+				setSpinner( countsSpinner, false );
 			} );
 		} );
 	}
@@ -248,12 +290,19 @@
 					return;
 				}
 
+				runId = res.data.run_id;
+
 				if ( res.data.existing_event ) {
+					showSectionProgress( ticketsProgress, ticketsProgressFill, ticketsProgressLabel, res.data.done, res.data.total, res.data.tickets + ' ticket(s) and ' + res.data.attendees + ' attendee(s) added' );
+
+					if ( ! res.data.finished ) {
+						return step();
+					}
+
 					setNotice( ticketsNoticeEl, 'success', 'Added ' + res.data.tickets + ' ticket(s) with ' + res.data.attendees + ' attendee(s) (run: ' + res.data.run_id + ').' );
 					return;
 				}
 
-				runId = res.data.run_id;
 				showSectionProgress( ticketsProgress, ticketsProgressFill, ticketsProgressLabel, res.data.done, res.data.total, res.data.done + ' / ' + res.data.total + ' containers generated' );
 
 				if ( ! res.data.finished ) {
@@ -332,6 +381,7 @@
 
 	function applyScenarioJobState( job ) {
 		if ( ! job || 'idle' === job.status ) {
+			setScenarioRunning( false );
 			setSpinner( scenarioSpinner, false );
 			if ( scenarioCancelBtn ) {
 				scenarioCancelBtn.hidden = true;
@@ -340,12 +390,7 @@
 		}
 
 		if ( 'running' === job.status ) {
-			if ( scenarioBtn ) {
-				scenarioBtn.disabled = true;
-			}
-			if ( scenarioTypeSelect ) {
-				scenarioTypeSelect.disabled = true;
-			}
+			setScenarioRunning( true );
 			if ( scenarioCancelBtn ) {
 				scenarioCancelBtn.hidden = false;
 				scenarioCancelBtn.disabled = false;
@@ -355,13 +400,8 @@
 			return;
 		}
 
+		setScenarioRunning( false );
 		setSpinner( scenarioSpinner, false );
-		if ( scenarioBtn ) {
-			scenarioBtn.disabled = false;
-		}
-		if ( scenarioTypeSelect ) {
-			scenarioTypeSelect.disabled = false;
-		}
 		if ( scenarioCancelBtn ) {
 			scenarioCancelBtn.hidden = true;
 		}
@@ -410,10 +450,7 @@
 		scenarioBtn.addEventListener( 'click', function () {
 			var type = scenarioTypeSelect ? scenarioTypeSelect.value : 'usual';
 
-			scenarioBtn.disabled = true;
-			if ( scenarioTypeSelect ) {
-				scenarioTypeSelect.disabled = true;
-			}
+			setScenarioRunning( true );
 			setSpinner( scenarioSpinner, true );
 			setNotice( scenarioNoticeEl, 'info', 'Scenario generation started — this may take a while. You can close this tab and come back later to check progress.' );
 			showScenarioProgress( 0, 0, 'Initializing scenario...' );
@@ -430,10 +467,7 @@
 				if ( ! res || ! res.success ) {
 					var message = ( res && res.data && res.data.message ) || 'Error starting scenario. See console/logs for details.';
 					setSpinner( scenarioSpinner, false );
-					scenarioBtn.disabled = false;
-					if ( scenarioTypeSelect ) {
-						scenarioTypeSelect.disabled = false;
-					}
+					setScenarioRunning( false );
 					setNotice( scenarioNoticeEl, 'error', message );
 					return;
 				}
@@ -479,6 +513,7 @@
 	// another admin started one), reflect it immediately and keep polling.
 	pollScenarioStatus( false ).then( function ( data ) {
 		if ( data && 'running' === data.status ) {
+			applyScenarioJobState( data );
 			startScenarioPolling();
 		}
 	} );
@@ -615,7 +650,7 @@
 			}
 			setSpinner( ticketsSpinner, true );
 			setNotice( ticketsNoticeEl, 'info', 'Generating tickets — this may take a while. Please keep this page open.' );
-			showSectionProgress( ticketsProgress, ticketsProgressFill, ticketsProgressLabel, 0, params.total || 0, '0 / ' + ( params.total || 0 ) + ' containers generated' );
+			showSectionProgress( ticketsProgress, ticketsProgressFill, ticketsProgressLabel, 0, params.total || 0, eventId ? 'Adding tickets...' : '0 / ' + params.total + ' containers generated' );
 
 			runTicketsLoop( params ).finally( function () {
 				ticketsBtn.disabled = false;
@@ -705,9 +740,7 @@
 			if ( cleanupBtn ) {
 				cleanupBtn.disabled = true;
 			}
-			if ( scenarioBtn ) {
-				scenarioBtn.disabled = true;
-			}
+			setPageBusy( true );
 			setSpinner( mixedSpinner, true );
 			setNotice( mixedNoticeEl, 'info', 'Generating — this may take a while. Please keep this page open.' );
 			showSectionProgress( mixedProgress, mixedProgressFill, mixedProgressLabel, 0, total, '0 / ' + total + ' containers generated' );
@@ -717,9 +750,7 @@
 				if ( cleanupBtn ) {
 					cleanupBtn.disabled = false;
 				}
-				if ( scenarioBtn ) {
-					scenarioBtn.disabled = false;
-				}
+				setPageBusy( false );
 				setSpinner( mixedSpinner, false );
 			} );
 		} );
@@ -740,9 +771,7 @@
 				generateBtn.disabled = true;
 			}
 			cleanupBtn.disabled = true;
-			if ( scenarioBtn ) {
-				scenarioBtn.disabled = true;
-			}
+			setPageBusy( true );
 			if ( eventsBtn ) {
 				eventsBtn.disabled = true;
 			}
@@ -758,9 +787,7 @@
 					generateBtn.disabled = false;
 				}
 				cleanupBtn.disabled = false;
-				if ( scenarioBtn ) {
-					scenarioBtn.disabled = false;
-				}
+				setPageBusy( false );
 				if ( eventsBtn ) {
 					eventsBtn.disabled = false;
 				}
@@ -914,21 +941,37 @@
 		return options;
 	}
 
+	// Each request adds for about 20 seconds at most, so this sends the next one until all are added.
 	function runAddonAction( button, spinner, action, params, successMessage ) {
+		var runId = null;
+
+		function step() {
+			return postAjax( action, Object.assign( {
+				chunk_size: TecDataGenerator.chunkSize,
+				run_id: runId || '',
+			}, params ) ).then( function ( res ) {
+				if ( ! res || ! res.success ) {
+					var message = ( res && res.data && res.data.message ) || 'Error. See console/logs for details.';
+					setNotice( addonNoticeEl, 'error', message );
+					return;
+				}
+
+				runId = res.data.run_id;
+
+				if ( ! res.data.finished ) {
+					setNotice( addonNoticeEl, 'info', res.data.done + ' / ' + res.data.total + ' done. Please keep this page open.' );
+					return step();
+				}
+
+				setNotice( addonNoticeEl, 'success', successMessage( res.data ) );
+			} );
+		}
+
 		button.disabled = true;
 		setSpinner( spinner, true );
 		setNotice( addonNoticeEl, 'info', '' );
 
-		postAjax( action, params ).then( function ( res ) {
-			if ( ! res || ! res.success ) {
-				var message = ( res && res.data && res.data.message ) || 'Error. See console/logs for details.';
-				setNotice( addonNoticeEl, 'error', message );
-				return;
-			}
-
-			setNotice( addonNoticeEl, 'success', successMessage( res.data ) );
-			refreshCounts();
-		} ).finally( function () {
+		step().then( refreshCounts ).finally( function () {
 			button.disabled = false;
 			setSpinner( spinner, false );
 		} );
