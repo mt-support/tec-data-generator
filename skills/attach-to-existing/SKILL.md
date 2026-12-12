@@ -19,7 +19,16 @@ wp tec-data-generator add-attendees <ticket_id> --quantity=10
   `0 tickets added` on an RSVP-provider event is expected, not an error.
 - This is the only paid-ticket path besides `--ticket-type=paid`; keep it
   confined here.
+- `add-attendees` adds V2 RSVP attendees the way a visitor RSVPs (a guest
+  RSVP through the form's request) and paid attendees the way the admin's
+  Add Attendee dialog does. On an RSVP that isn't open (past event), it uses
+  Add Attendee too. "Not going" answers only appear on RSVPs with "Can't go"
+  turned on.
 
 ## Verify
 
-Command output reports counts added. Spot-check the event/ticket in wp-admin.
+Command output reports counts added and the run ID;
+`wp tec-data-generator status --run=<run_id>` counts what that run made.
+Spot-check the event/ticket in wp-admin. `--unlimited-capacity` paid tickets
+keep no stock; `--shared-capacity` ones use the event's shared capacity,
+which `--capacity` sets only when the event has none yet.

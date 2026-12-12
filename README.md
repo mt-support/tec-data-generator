@@ -45,12 +45,18 @@ For each unit:
 2. One or more RSVP tickets on that post (`generate` always creates exactly 1; `scenario` creates a random
    number per unit within its preset range), each created through the same production `ticket_add()` path a
    real user would hit — `Tribe__Tickets__RSVP::ticket_add()` on a V1 site, the Tickets Commerce module's
-   `ticket_add()` with `ticket_type=tc-rsvp` on a V2 site — not a raw `wp_insert_post()`. Capacity is
-   randomized (20–200).
+   `ticket_add()` with `ticket_type=tc-rsvp` on a V2 site, fed the same fields the editor's RSVP form posts —
+   not a raw `wp_insert_post()`. Capacity is randomized (20–200). The RSVP is open from today until the event
+   starts, and about half of them have "Can't go" responses turned on.
 3. A random number of attendees per ticket within the configured min/max range, capped at the ticket's
-   capacity. ~90% are marked "going". On V1 they're `tribe_rsvp_attendees` spread across a random number of
-   `_tribe_rsvp_order` groups — so a single ticket can produce several distinct "orders" once migrated. On V2
-   each is created through the provider's own `create_attendee()` (one Tickets Commerce order each).
+   capacity: once a V2 RSVP is sold out, no more attendees are made, as visitors can't RSVP to it either. On RSVPs with "Can't go" on, about 10% answer "not going"; on the others everyone is "going",
+   since visitors can't answer anything else. On V1 they're `tribe_rsvp_attendees` spread across a random
+   number of `_tribe_rsvp_order` groups — so a single ticket can produce several distinct "orders" once
+   migrated. On V2 each one RSVPs through the event's RSVP form request, as a guest, which makes one
+   Tickets Commerce order each, the same as a visitor RSVPing. On events that have already started the RSVP
+   is closed, so attendees are added the way the admin's **Add Attendee** does instead. A real RSVP is slower
+   to make than a bare record: on a local site, V2 RSVP attendees take about 0.25 s each, roughly 2.5 times as
+   long as the manual orders earlier versions wrote. Use WP-CLI for large runs.
 
 Everything created is tagged with `_tec_data_generator_generated = 1` (plus a run ID). **Nothing untagged is ever
 touched** — cleanup only ever deletes what this tool created.
@@ -76,6 +82,21 @@ admin page) to attach a randomly-picked, freshly generated Venue/Organizer to ea
 varied, realistic-looking titles/descriptions instead of `"Loadgen Event {n}"`. Ported from
 [`tribe-ext-test-data-generator`](https://github.com/mt-support/tribe-ext-test-data-generator), rewritten
 against this plugin's own built-in name/content pools instead of that repo's Faker dependency.
+
+Venues and events are saved the same way the venue and event editors save them, so they hold the same
+data as records made by hand: venues have a state code, zip, and the map and map link turned on; events
+have the ticket settings, the editor's map settings and the site's time zone. Saving a generated record
+in its editor without changes only adds the editor's own bookkeeping meta.
+
+### Author of generated records
+
+Records are authored by the user running the tool: the logged-in user on the admin page (also for the
+scenario's background chunks), or WP-CLI's `--user`. Without `--user`, WP-CLI uses the first administrator
+and logs a warning, since records with no author don't exist on real sites:
+
+```bash
+wp tec-data-generator generate-events --count=10 --user=admin
+```
 
 ### Event date range (optional)
 
@@ -129,6 +150,13 @@ wp tec-data-generator generate --count=50 --event-types=virtual --ticket-type=pa
   Event units only — Page/Post units are unaffected. Event units cycle deterministically through the listed
   types, so chunked runs keep a stable distribution. Every Event is tagged with
   `_tec_data_generator_event_type` (`single`/`recurring`/`virtual`) alongside the usual generated marker.
+  - **Recurring** events get a daily, weekly or monthly rule ("monthly" is the editor's default, e.g. "on
+    the first Tuesday"), ending after a set number of occurrences. The rule goes through Events Calendar
+    Pro, which creates the occurrences and the automatic Series, the same as saving a recurring event in
+    the editor. The automatic Series is tagged too, so `cleanup` removes it.
+  - **Virtual** events are saved through Events Calendar Pro's virtual event settings, with the same
+    values as an event marked virtual in the editor: a video link, embedded video and a "Watch" button,
+    shown to everyone right away, and the link in RSVP and ticket emails.
 - `--ticket-type`: `rsvp` (default), `paid`, or `none`. `paid` reuses the `add-tickets` path (whatever
   provider the event uses); `none` skips ticket creation entirely (and `min/max-attendees` are then ignored).
 
@@ -208,21 +236,25 @@ creating complex multi-venue event scenarios.
 wp tec-data-generator generate-series --count=5 --events-per-series=5
 wp tec-data-generator generate-series --count=10 --events-per-series=3 --with-venues --with-organizers
 wp tec-data-generator generate-series --count=3 --events-per-series=2 --ticket-type=paid
+wp tec-data-generator generate-series --count=2 --events-per-series=3 --editor=block
 ```
 
 Flags: `--count` (default 5 — how many series to create), `--events-per-series` (default 5 — events per
 series), `--with-venues` (attach a different random venue to each event), `--with-organizers` (attach a
 different random organizer to each event), `--ticket-type` (`rsvp` (default), `paid`, or `none`),
 `--min-attendees` (default 1), `--max-attendees` (default 20), `--batch-size` (default 5),
-`--start-date`/`--end-date` (default now through +2 weeks).
+`--start-date`/`--end-date` (default now through +2 weeks), `--editor` (`classic` or `block`; defaults to the
+editor events open in, see below).
 
-Each event in a series is created as a regular Event and linked to the series via the `tec_series_relationships`
-table. All events are tagged with the usual generated marker and run ID, so `cleanup` removes the entire series
-(including all events and their tickets/attendees) in one pass.
+Each series is created the way the Series editor saves one, with "Show series title" on and the same ticket
+settings as an event. Each event in it is created as a regular Event and added to the series through Events
+Calendar Pro's series relationship, the same as picking the series in the event editor. All of them are tagged
+with the usual generated marker and run ID, so `cleanup` removes the entire series (including all events and
+their tickets/attendees) in one pass.
 
 #### Container editor (`classic` / `block`)
 
-`generate-events`, `generate-tickets` (new containers only), and the matching admin sections all expose an
+`generate-events`, `generate-tickets` (new containers only), `generate-series`, and the matching admin sections all expose an
 editor radio. `classic` writes plain `post_content`; `block` wraps the same words in real Gutenberg
 paragraph/heading markup (events get TEC's full block template, with the linked venue/organizer IDs). When
 no editor is given, it defaults to the editor The Events Calendar opens events in — classic content opened in
@@ -245,13 +277,22 @@ wp tec-data-generator add-attendees <ticket_id> --quantity=10
 
 `add-tickets` creates **paid** tickets (Tickets Commerce/PayPal/etc.), not RSVP. It returns "0 tickets added"
 if the event's provider is V1 RSVP (paid tickets don't apply there). `add-rsvp` and `add-attendees` follow the
-site's RSVP version like everything else; `add-attendees` on a V2 RSVP ticket also sets its going/not-going
-status.
+site's RSVP version like everything else. `add-attendees` adds V2 RSVP attendees the way a visitor RSVPs (see
+above) and paid attendees the way the admin's **Add Attendee** dialog does: a manual Tickets Commerce order, or
+a $0 WooCommerce order, with the ticket email sent. `--stock` only applies to V1 RSVPs: the V2 RSVP editor has
+no stock field, only the limit.
+
+Paid tickets get the capacity fields the ticket form sends for each choice: `--unlimited-capacity` keeps no
+stock at all, and `--shared-capacity` uses the event's shared capacity. `--capacity` sets that shared capacity
+only when the event doesn't share one yet; later shared tickets join the pool the event already has.
 
 ### `cleanup`
 
 Deletes everything this tool has ever generated (or just one run), leaf-to-root (attendees → tickets →
-container posts), force-deleted rather than trashed.
+container posts), force-deleted rather than trashed. Generated posts that are already in the trash are
+removed too, which includes the automatic Series Events Calendar Pro trashes when a recurring event is
+deleted. Post meta left on a deleted post's ID (Events Calendar Pro writes its block-editor recurrence
+rules back while the event is being deleted) is removed once no post with that ID is left.
 
 ```bash
 wp tec-data-generator cleanup                                        # everything, every run
@@ -260,6 +301,19 @@ wp tec-data-generator cleanup --run=run_20260715_153000_ab12cd       # just one 
 
 Flags: `--run` (optional, scopes cleanup to one run — see the `run_...` ID logged at the start of
 `generate`/`scenario`), `--batch-size` (default 200).
+
+### `status`
+
+```bash
+wp tec-data-generator status                                   # plugins, RSVP version, migration status, counts
+wp tec-data-generator status --run=run_20260715_153000_ab12cd  # counts for one run
+wp tec-data-generator status --format=json
+```
+
+Shows what the admin page's **Plugin status**, **Currently generated** and **Migration controls** sections
+show: the related plugins and their versions, whether RSVPs are V1 or V2, the `rsvp-to-tc` migration's status,
+and how many records of each kind this tool has generated. To count one run on the admin page, fill in **Only this
+run ID** under **Currently generated** and click **Update counts**.
 
 ### `migrate` / `revert`
 
@@ -283,9 +337,9 @@ operation yet — see "Migration controls" below.
 
 Go to **Tools → TEC Data Generator**. The page has these sections:
 
-- **Scenario (recommended)** — pick **Usual** or **Edge case** from the dropdown, optionally set a date range
-  (From/To, defaults to today through two weeks out) and venue/organizer attachments, and click **Generate
-  scenario**. Both run entirely in the background via Action Scheduler (the same mechanism the migration
+- **Scenario (recommended)** — pick **Usual** or **Edge case** from the dropdown, optionally set the attendees
+  per RSVP (Min/Max, defaults 1/20), a date range (From/To, defaults to today through two weeks out) and
+  venue/organizer attachments, and click **Generate scenario**. Both run entirely in the background via Action Scheduler (the same mechanism the migration
   controls below already use): the button schedules the job and returns immediately, resolving a concrete unit
   count and orphan rate via `wp_rand()` just like the CLI's `scenario` command. **You can close the tab or
   navigate away as soon as it starts** — generation continues server-side, and reopening the page resumes the
@@ -293,7 +347,8 @@ Go to **Tools → TEC Data Generator**. The page has these sections:
   tickets, attendees, orphaned count) or, if something went wrong, what failed.
 - **Add to existing content** — attach RSVP tickets, paid tickets, or attendees to an event/ticket that
   already exists (generated by this tool or not), via the `add-rsvp` / `add-tickets` / `add-attendees` AJAX
-  actions.
+  actions. The ticket rows have the CLI's capacity options: Capacity, Stock (V1 RSVPs and paid tickets),
+  Unlimited capacity, and Shared capacity (paid tickets).
 - **Generate Events (containers only, no tickets)** — total count, editor radio (Classic/Block),
   venues/organizers, event types, a date range (From/To, defaults to today through two weeks out), and a
   **Generate events** button, chunked via AJAX with a progress bar.
@@ -301,19 +356,43 @@ Go to **Tools → TEC Data Generator**. The page has these sections:
   creating containers), container/ticket-type/editor radios, tickets-per-container and attendees-per-ticket
   ranges, event types, a date range for new containers (From/To, defaults to today through two weeks out), and
   a **Generate tickets** button, chunked via AJAX with a progress bar.
-- **Generate Series** — total series and events per series, per-event venue/organizer toggles, ticket type,
+- **Generate Series** — total series and events per series, event editor, per-event venue/organizer toggles, ticket type,
   attendees range, a date range (From/To, defaults to today through two weeks out), and a **Generate series**
   button, chunked via AJAX with a progress bar. Creates linked event groups where each event can have
   different venues/organizers.
-- **Cleanup** — the red **Cleanup all generated data** button lives here, at the end, right before Migration
+- **Generate mixed content (Events, Pages and Posts)** — the admin side of `generate`: total containers,
+  ticket type (RSVP/Paid/None), attendees per ticket, venues/organizers, event types and a date range. Creates
+  Events, Pages and Posts in turn, each with tickets and attendees, chunked via AJAX with a progress bar.
+- **Cleanup** — the red **Cleanup generated data** button lives here, at the end, right before Migration
   controls. Deletes everything this tool ever generated across all runs (events, pages, posts, venues,
   organizers, RSVP and paid tickets including Tickets Commerce ones, attendees, classic and block) — only
-  tagged posts are touched.
+  tagged posts are touched. Fill in **Only this run ID** to delete one run, like `cleanup --run`; every
+  generation shows its run ID when it finishes.
 - **Migration controls** — shows the `rsvp-to-tc` migration's current status, and **Run migration** /
   **Revert to V1** buttons. Both are disabled when the migration isn't in a state that allows that operation
   (e.g. "Run" is disabled while a migration is already running; "Revert to V1" only enables once a migration
   has actually completed). Clicking either schedules the full run/rollback in the background and polls status
   every few seconds until it settles.
+
+Each admin request generates for about 20 seconds at most, then the page sends the next one (the scenario's
+background chunks work the same way), so runs with many attendees don't hit the web server's request
+timeout. WP-CLI has no such limit and is faster for large runs.
+
+### wp-admin and WP-CLI side by side
+
+| Operation | wp-admin (Tools → TEC Data Generator) | WP-CLI |
+| --- | --- | --- |
+| Scenario (usual/edge, orphaned RSVPs) | **Scenario** | `scenario` |
+| Mixed Events, Pages and Posts with tickets | **Generate mixed content** | `generate` |
+| Events only | **Generate Events** | `generate-events` |
+| Containers with tickets and attendees | **Generate Tickets** | `generate-tickets` |
+| Series | **Generate Series** | `generate-series` |
+| RSVPs, paid tickets or attendees on existing content | **Add to existing content** | `add-rsvp`, `add-tickets`, `add-attendees` |
+| Delete everything, or one run | **Cleanup** (optional run ID) | `cleanup [--run]` |
+| Plugins, RSVP version, generated counts (all, or one run) | **Plugin status**, **Currently generated** (optional run ID) | `status [--run]` |
+| `rsvp-to-tc` migration | **Migration controls** | `migrate`, `revert`, `status` |
+
+Every option is on both, except `--batch-size`: the admin page sizes its own requests.
 
 Generate/Scenario/Cleanup all lock each other while one is running, so you can't accidentally kick off two
 overlapping runs from the same tab. Only one scenario can run at a time site-wide — starting a second one
@@ -393,6 +472,8 @@ wp tec-data-generator cleanup
   of each internal chunk.
 - Cleanup deletes leaf-to-root (attendees → tickets → container posts) and force-deletes
   (`wp_delete_post( $id, true )`) rather than trashing, so re-running `cleanup` fully resets the site.
+  Past events are included, and so are the WooCommerce orders behind generated WooCommerce attendees
+  (deleted through WooCommerce, so it works with HPOS on or off).
 - Do not install this on a production site. It has no safeguards against being pointed at real content
   beyond the fact that it only ever touches posts it tagged itself.
 - The Run/Revert controls schedule the *entire* migration (every batch), not just this tool's generated

@@ -43,16 +43,45 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   V2 `Ticket_Repository`, so an RSVP-disabled site isn't mistaken for V2) picks the shape; QA who need V1 data
   to migrate on a migrated site run `revert` first. Paid tickets are separate: they go through whatever
   provider an existing event already uses (`Generator::add_paid_tickets()`, backing `add-tickets` and
-  `--ticket-type=paid`) — don't let paid creation leak anywhere else.
-- **All RSVP tickets go through `Generator::add_rsvp_ticket()`, all API-created attendees through
-  `create_provider_attendee()`.** V1: `tribe( 'tickets.rsvp' )->ticket_add()`; V2: the Tickets Commerce
-  module's `ticket_add()` with `ticket_type=tc-rsvp`, price 0 and the event's provider meta set to the TC
-  module first — the same call Event Tickets' own V2 Classic Editor save makes. V2 attendees are created by
-  `tribe( 'tickets.attendees' )->create_attendee()` (a TC manual order per attendee, so stock and orders stay
-  consistent), then get `RSVP_V2::RSVP_STATUS_META_KEY` (`yes`/`no`) exactly as the V2 RSVP form writes it.
-  That manual order must be tagged too (kind `order`), or cleanup leaves `tec_tc_order` posts behind. The old
-  `with_v1_rsvp_repositories()` rebinding wrapper is gone: forcing V1 repositories on a V2 site is precisely
-  what produced the invisible data.
+  `--ticket-type=paid`) — don't let paid creation leak anywhere else. Their capacity fields
+  (`Generator::paid_ticket_stock_data()`) are what the ticket form sends: an empty `mode` for unlimited, and
+  `event_capacity` with an empty ticket capacity for shared. Leaving either out made tickets with stock 0.
+- **All RSVP tickets go through `Generator::add_rsvp_ticket()`; attendees go through the path a person
+  uses** (changed 2026-12-05, after comparing each record with one made in the UI):
+  - **V1 RSVP tickets:** `tribe( 'tickets.rsvp' )->ticket_add()`. "Can't go" is also saved as
+    `_tribe_ticket_show_not_going`, the key the RSVP block writes and the RSVP form and the `rsvp-to-tc`
+    migration read (`ticket_add()` only writes `_tribe_rsvp_show_not_going`, which nothing reads).
+  - **V2 RSVP tickets:** the fields the classic editor's RSVP metabox posts, turned into `ticket_add()` data by
+    Event Tickets' own `Classic_Editor_Post_Data`, then the `tec_tickets_rsvp_v2_classic_save_data` filter
+    (Event Tickets Plus adds its waitlist fields there), then the Tickets Commerce module's `ticket_add()`.
+    So V2 RSVPs are named "RSVP" with no description, like every RSVP made in the editor.
+  - **Sale window** (`Generator::rsvp_sale_window()`): open from today and closing when the event starts, as
+    an organizer sets it. The V2 form proposes "closes tomorrow", which would make generated RSVPs useless a
+    day later. Pages and posts get six months; events already started get a window that closed when they did.
+  - **"Can't go"** is on for about half the RSVPs, and only those get "not going" attendees (about 10%).
+    Visitors can't answer "not going" on any other RSVP, so a not-going attendee there is a state the UI never
+    produces.
+  - **V2 RSVP attendees** (`Generator::create_rsvp_v2_attendee()`) are sent through the RSVP form's own request,
+    `rest_do_request()` to `POST /tribe/tickets/v1/rsvp/v2/order` with step `success`, as a guest unless the
+    site requires a login. That gives the `free` gateway, the order hash, currency and subtotal and the
+    "hide me from the list" choice a real RSVP has; a manual order has none of them. When the RSVP isn't open
+    (past events) or its post isn't visible to visitors (draft, scheduled, private, password protected),
+    visitors can't RSVP, so the attendee falls back to the admin's Add Attendee path.
+    Event Tickets sets and clears its cart cookie on every RSVP; `Generator::restore_cookie_headers()` drops
+    those `Set-Cookie` headers afterwards, or an admin request making dozens of RSVPs gets a 502 from nginx
+    ("upstream sent too big header"). It costs about 0.25 s per attendee, almost all of it in Event Tickets' own order processing (calling
+    `Order_Endpoint::process_rsvp_step()` directly saves only ~0.05 s), so don't swap it for a faster direct
+    insert: that is the manual order this replaced. It checks `$ticket->is_in_stock()` first and makes no
+    attendee once the RSVP is sold out: Event Tickets would create the order, find no stock and trash it,
+    leaving an untagged order that cleanup can't find.
+  - **Paid and fallback attendees** (`create_provider_attendee()`) go through the provider's
+    `create_attendee()` with the arguments the admin's Add Attendee dialog sends (source `admin`, added by the
+    current user, ticket email sent), inside `Generator::as_admin_screen()` so `is_admin()` is true. Outside
+    wp-admin, The Events Calendar: Community's ticket fee filter (`Fee_Handler::possibly_add_per_ticket_fee()`)
+    caches the ticket's full price, so Event Tickets Plus couldn't set the WooCommerce order to $0 and
+    WP-CLI runs made full-price orders. Every order is tagged (kind `order`), or cleanup leaves it behind.
+  - The old `with_v1_rsvp_repositories()` rebinding wrapper is gone: forcing V1 repositories on a V2 site is
+    precisely what produced the invisible data.
 - **Don't call `tribe( 'tickets.rsvp' )->create_attendee_for_ticket()` for the standalone `add-attendees`
   path** (fixed 2026-09-04, was fatal on Event Tickets 5.30) — it forwards its `$ticket` argument straight
   into `Tribe__Tickets__Attendees::create_attendee( $ticket, $data )`, which only accepts a
@@ -61,10 +90,12 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   never catches it and the CLI/AJAX request just dies. `Generator::add_attendees()`'s RSVP branch instead
   calls the private `create_single_attendee()` writer directly (the same `wp_insert_post()` path
   `generate_batch()` uses), sidestepping the ET API entirely.
-- **The `container`/`editor` generation options are presentation-only.** `container` (`mixed`/`event`/`page`)
+- **The `container`/`editor` generation options don't change how tickets are made.** `container` (`mixed`/`event`/`page`)
   only restricts which container post types `generate_batch()` creates (note: `generate-events` only accepts
-  `event`, not `page`, since Events have their own post type); `editor` (`classic`/`block`) only switches
-  container `post_content` between plain text and Gutenberg markup (tagged via `Data::EDITOR_META_KEY`).
+  `event`, not `page`, since Events have their own post type); `editor` (`classic`/`block`) switches
+  container `post_content` between plain text and Gutenberg markup (tagged via `Data::EDITOR_META_KEY`), and
+  the few event settings the two editors save differently (map toggles, the attendees-list setting; see
+  "Generated records must match records made in wp-admin" below).
   An unset editor resolves to `Plugin_Availability::default_editor()` — the editor TEC opens events in —
   because classic content opened in TEC's block editor gets a Venue block with no venue set, which reads as
   "venue not attached". So CLI `--editor` has no `default:` and AJAX falls back to `''`, never `classic`.
@@ -106,10 +137,63 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   `set_post_thumbnail()`. Pool attachments have no `post_parent`, so `Cleanup` removes them by their
   own `GENERATED_META_KEY` tag rather than by cascade. `FEATURED_IMAGE_KINDS` is the whitelist of post
   kinds that get one — don't add tickets/attendees back to it.
+- **Generated records must match records made in wp-admin** (fixed 2026-12-05; checked by diffing each
+  record's meta and custom-table rows against the same record made through the editor). A record that only
+  *looks* right can still behave differently, so when you touch a create path, create the same record in
+  the UI and compare:
+  - **Venues** go through `Tribe__Events__API::createVenue()`, the call the venue editor's save ends in, not
+    the `tribe_venues()` repository. The repository skipped the map toggles, `_VenueStateProvince`, the empty
+    Province and the `tribe_events_venue_created` action (Events Calendar Pro's geo address).
+    `Data::VENUE_ADDRESSES` uses two-letter state codes and zips, because that's what the venue form's US
+    state dropdown saves; full names ("Illinois") didn't select anything in the dropdown. The description is
+    saved as post content afterwards, since `createVenue()` would also store it as `_VenueDescription` meta.
+  - **Events** get what the event editor saves and the `tribe_events()` repository doesn't: an empty
+    `_EventURL`, the ticket settings (`Generator::save_ticket_settings()`, through Event Tickets'
+    `save_form_settings()`), map toggles off for block events, and, on a site set to a UTC offset, that
+    offset as the time zone (`Generator::match_site_utc_offset()`; the repository stores a guessed region
+    such as "UTC+2" → "Europe/Helsinki"). `Generator::as_editor()` makes Event Tickets save as the run's
+    editor whatever the site's own editor setting is. `_EventOccurrencesCount` is expected: Events Calendar
+    Pro writes it for UI-made events too.
+  - **Recurring events** pass an Events Calendar Pro `Recurrence` rule as `recurrence` to
+    `tribe_events()->create()`, so Events Calendar Pro writes the rule, the occurrences and the automatic
+    Series itself; never write `_EventRecurrence` by hand. The monthly rule is the classic editor's default
+    ("first/second/… <weekday>"): a "same day of the month" rule has no matching option in the classic form
+    and was re-read as a different weekday rule on the first save. The automatic Series gets the event's
+    ticket settings (Event Tickets copies the Series' provider back to its events) and is tagged, without a
+    featured image. Start times are whole minutes: the editor drops seconds on save, which rebuilt every
+    occurrence and broke the post-save redirect.
+  - **Virtual events** are saved through `\Tribe\Events\Virtual\Metabox::update_fields()`, the call
+    Events Calendar Pro's own CSV importer makes, with the values the editor saves when an event is marked
+    virtual. Never write the `_tribe_events_virtual_*` meta keys directly.
+  - **Series** are a `wp_insert_post()` of the Series post type, the way the Series editor saves one
+    (`tec_series()` can't create posts), with `_tec-series-show-title` on and the ticket settings saved.
+    Events are attached through Events Calendar Pro's `Relationship::with_series()`, never by inserting
+    `tec_series_relationships` rows. `generate-series` takes `--editor` like the other event commands.
+  - **Authors.** Every generated post has an author: `Generator::ensure_author()` makes the first
+    administrator the current user when there is none (WP-CLI without `--user`, which also logs a warning),
+    and `Scenario_Job` stores the user who started the scenario (`user_id`) and runs its background chunks
+    as that user. Without this, records were saved with `post_author` 0, which no UI-made record has.
 - **Every post/ticket/attendee created must be tagged** with `TEC\DataGenerator\Data::GENERATED_META_KEY` (and a
   run ID). `Cleanup` relies entirely on this meta to decide what it's allowed to delete — never add a deletion
   path that queries by anything else (e.g. post title prefix, date range), since that risks deleting real site
   content on a QA site that isn't empty.
+  - **WooCommerce orders are tagged through WooCommerce** (`Generator::tag_wc_order()`, `$order->update_meta_data()`),
+    because with HPOS they don't live in `wp_posts`. A WooCommerce attendee links to its order by the
+    `_tribe_wooticket_order` meta, not by `post_parent` (unlike a Tickets Commerce attendee). `Cleanup` finds
+    them with `wc_get_orders()` when HPOS is on and with `get_posts()` when it's off: on the legacy posts
+    store `wc_get_orders()` ignores `meta_query` and returns every order on the site. It checks the tag (and
+    run ID) again on each order right before deleting it; never drop that check. It deletes them with
+    `$order->delete( true )`, never `wp_delete_post()`, then removes the billing/shipping post meta
+    WooCommerce leaves on the placeholder ID.
+  - **Every `tribe_events` query in `Cleanup` sets `tribe_suppress_query_filters`** (fixed 2026-12-04).
+    Outside wp-admin (WP-CLI, Action Scheduler), `Tribe__Events__Query::parse_query()` adds
+    `_EventEndDate >= now` to any `tribe_events` query, and `suppress_filters` doesn't stop it, so
+    `cleanup` silently left every past generated event behind while reporting success. The admin button
+    worked because admin-ajax counts as `is_admin()`.
+  - **Cleanup's queries include trashed posts** (`[ 'any', 'trash' ]`): `any` skips the trash, and Events
+    Calendar Pro trashes a recurring event's automatic Series when the event is deleted. After each delete,
+    `Cleanup::delete_orphan_post_meta()` removes post meta still stored on that ID, only once no post row is
+    left (Events Calendar Pro writes its block-editor recurrence rules back while the event is deleted).
 - **Orphaning (deleting a container post while leaving its RSVP ticket/attendees behind) lives in
   `Cleanup::orphan_posts()`, not `Generator`** — it's deletion logic, and `Cleanup` is where that lives per
   the rule above. It only ever force-deletes the exact post IDs it's handed (re-checking each still carries
@@ -143,6 +227,29 @@ add it to the main plugin's Composer/npm setup as out of scope unless the user e
   `CHUNK_SIZE` back up without also solving that persistence gap. `process_chunk()` already has
   `set_time_limit( 0 )`, which doesn't help here since the constraint is the web server's/browser's request
   timeout, not PHP's own script timeout.
+  - **Chunks are also capped by time** (added 2026-12-05): `Ajax::chunked_request_handler()` and
+    `Scenario_Job::process_chunk()` generate one unit at a time and stop after the unit that crosses
+    `TIME_BUDGET` (20 s); the browser or Action Scheduler then sends the next request. A unit's cost depends on
+    its tickets and attendees: since V2 RSVP attendees became real RSVP orders (~0.25 s each), 25 units could
+    take minutes, and `start()`'s synchronous first chunk didn't return before the request was killed. The unit
+    counts (`chunk_size`, `CHUNK_SIZE`) stay as upper bounds. The add RSVP/tickets/attendees handlers and
+    "Generate Tickets" on an existing event go through `chunked_request_handler()` too (fixed 2026-12-11; they
+    ran in one request). A callback whose unit isn't done yet returns `false`: an existing event's ticket is
+    one step and each of its attendees another.
+  - **Performance guards wrap the whole loop, once** (fixed 2026-12-11): a loop of `generate_batch( 1 )` calls
+    goes inside `Generator::run_with_performance_guards()`, whose inner calls then do nothing. Otherwise every
+    unit flushed the whole object cache and recounted terms and comments.
+  - **One chain of scenario actions** (fixed 2026-12-05): `start()` doesn't queue an action before its
+    synchronous first chunk; `process_chunk()` queues the next one. Queuing in both made two chains, and with
+    two queue runners active at once (WP-CLI or system cron beside the site's own) both generated the same
+    units: a 218-unit run came out with 25 duplicate containers. Keep exactly one pending action per job:
+    always queue through `Scenario_Job::queue_chunk()`, which checks for a pending one first.
+  - **A chunk that finds the lock taken queues itself again** after `RETRY_DELAY` seconds (fixed 2026-12-11).
+    The chunk holding the lock only queues the next one for its own job, so after cancelling a scenario
+    mid-chunk and starting another, the new job stayed at 0 units.
+- **Every operation is on both surfaces** (checked 2026-12-05; the README's "wp-admin and WP-CLI side by
+  side" table lists them). A new command or flag gets its admin field in the same change, and the other way
+  round. `--batch-size` stays CLI-only: the admin page sizes its own requests (see above).
 - **`process_chunk()` re-reads the live job option before persisting or rescheduling** (fixed 2026-09-04) —
   `handle_cancel_scenario()` only deletes the option and unschedules *pending* Action Scheduler actions; it
   can't stop a chunk already executing. Without the re-read, that in-flight chunk's stale in-memory `$job`
@@ -246,11 +353,11 @@ includes/class-generator.php # creation logic: generate_batch() units, generate_
 includes/class-cleanup.php   # the one place deletion logic lives
 includes/class-migration.php # wraps stellarwp/migrations to run/revert rsvp-to-tc, with status guards
 includes/class-scenario-job.php # background (Action Scheduler) scenario job for the admin page
-includes/class-cli.php       # `wp tec-data-generator generate|scenario|generate-events|generate-tickets|generate-series|add-rsvp|add-tickets|add-attendees|cleanup|migrate|revert`
+includes/class-cli.php       # `wp tec-data-generator generate|scenario|generate-events|generate-tickets|generate-series|add-rsvp|add-tickets|add-attendees|status|cleanup|migrate|revert`
 includes/class-admin.php     # Tools > TEC Data Generator page (also enqueues tribe-common-admin for TEC CSS vars, guarded)
-includes/class-ajax.php      # chunked generate/generate-events/generate-tickets/generate-series/cleanup AJAX + scenario schedule/status + migration run/revert/status
-views/admin-page.php         # admin page markup (Scenario, Add-to-existing, Generate Events, Generate Tickets, Generate Series, Cleanup, Migration sections)
-assets/admin.js, admin.css   # vanilla JS: chunk loops (generate/events/tickets/series/cleanup), status polling (scenario/migration), no build step; CSS uses TEC admin variables with fallbacks
+includes/class-ajax.php      # chunked generate/generate-events/generate-tickets/generate-series/add-rsvp/add-tickets/add-attendees/cleanup AJAX + status + scenario schedule/status + migration run/revert/status
+views/admin-page.php         # admin page markup (Plugin status, Currently generated, Scenario, Add-to-existing, Generate Events, Generate Tickets, Generate Series, Generate mixed content, Cleanup, Migration, CLI reference sections)
+assets/admin.js, admin.css   # vanilla JS: chunk loops (generate/events/tickets/series/add-ons/cleanup), status polling (scenario/migration), no build step; CSS uses TEC admin variables with fallbacks
 ```
 
 ## Verifying changes

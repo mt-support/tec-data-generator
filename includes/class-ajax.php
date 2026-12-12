@@ -35,6 +35,17 @@ class Ajax {
 	const TRANSIENT_PREFIX = 'tec_data_generator_run_';
 	const MAX_CHUNK_SIZE   = 100;
 
+	/**
+	 * Seconds of generation per chunked request. A unit's cost depends on its tickets and attendees
+	 * (a V2 RSVP attendee is a real RSVP order, about 0.25 s), so a fixed number of units per request
+	 * could run past PHP's or the web server's request timeout. Each request stops after the unit that
+	 * crosses this budget and the browser sends the next one.
+	 *
+	 * Scenario_Job's chunks use the same budget, so the first chunk, which start() runs in the admin's
+	 * request, returns within a normal request time, and a cancel takes effect quickly.
+	 */
+	const TIME_BUDGET = 20;
+
 	public function hook(): void {
 		add_action( 'wp_ajax_' . self::ACTION_GENERATE, [ $this, 'handle_generate' ] );
 		add_action( 'wp_ajax_' . self::ACTION_GENERATE_EVENTS, [ $this, 'handle_generate_events' ] );
@@ -137,7 +148,7 @@ class Ajax {
 	/**
 	 * Chunked "Generate Tickets" handler. Without an event_id it creates fresh containers
 	 * (event or page, classic or block) with tickets attached; with an event_id it attaches
-	 * tickets to that existing post (single-shot, capped at MAX_CHUNK_SIZE per request).
+	 * tickets to that existing post (see generate_tickets_on_existing()).
 	 */
 	public function handle_generate_tickets(): void {
 		$this->verify_request();
@@ -145,44 +156,7 @@ class Ajax {
 		$event_id = (int) ( $_POST['event_id'] ?? 0 );
 
 		if ( $event_id ) {
-			if ( ! get_post( $event_id ) ) {
-				wp_send_json_error( [ 'message' => __( 'Invalid Event ID.', 'tec-data-generator' ) ] );
-			}
-
-			$quantity      = min( self::MAX_CHUNK_SIZE, max( 1, (int) ( $_POST['quantity'] ?? 1 ) ) );
-			$ticket_type   = isset( $_POST['ticket_type'] ) ? sanitize_text_field( wp_unslash( $_POST['ticket_type'] ) ) : 'rsvp';
-			$ticket_type   = in_array( $ticket_type, [ 'rsvp', 'paid' ], true ) ? $ticket_type : 'rsvp';
-			$min_attendees = max( 1, (int) ( $_POST['min_attendees'] ?? 1 ) );
-			$max_attendees = max( $min_attendees, (int) ( $_POST['max_attendees'] ?? 20 ) );
-
-			$run_id    = Data::new_run_id();
-			$generator = new Generator( $run_id );
-
-			if ( 'paid' === $ticket_type ) {
-				$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity );
-			} else {
-				$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity );
-			}
-
-			if ( ! $ticket_ids ) {
-				wp_send_json_error( [ 'message' => __( "0 tickets added — either this event's ticket provider doesn't apply here, or ticket creation failed.", 'tec-data-generator' ) ] );
-			}
-
-			$attendee_total = 0;
-
-			foreach ( $ticket_ids as $ticket_id ) {
-				$attendee_total += count( $generator->add_attendees( $ticket_id, wp_rand( $min_attendees, $max_attendees ) ) );
-			}
-
-			wp_send_json_success( [
-				'run_id'         => $run_id,
-				'done'           => $quantity,
-				'total'          => $quantity,
-				'finished'       => true,
-				'tickets'        => count( $ticket_ids ),
-				'attendees'      => $attendee_total,
-				'existing_event' => true,
-			] );
+			$this->generate_tickets_on_existing( $event_id );
 		}
 
 		$total = max( 1, (int) ( $_POST['total'] ?? 0 ) );
@@ -235,6 +209,71 @@ class Ajax {
 	}
 
 	/**
+	 * Chunked handler for "Generate Tickets" on an existing event or page. A step makes one ticket, or one
+	 * attendee of the ticket made last, so a ticket with many attendees can span several requests.
+	 */
+	private function generate_tickets_on_existing( int $event_id ): void {
+		if ( ! get_post( $event_id ) ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid Event ID.', 'tec-data-generator' ) ] );
+		}
+
+		$this->chunked_request_handler(
+			function () {
+				$ticket_type   = isset( $_POST['ticket_type'] ) ? sanitize_text_field( wp_unslash( $_POST['ticket_type'] ) ) : 'rsvp';
+				$min_attendees = max( 1, (int) ( $_POST['min_attendees'] ?? 1 ) );
+
+				return [
+					'total'          => max( 1, (int) ( $_POST['quantity'] ?? 1 ) ),
+					'done'           => 0,
+					'ticket_type'    => in_array( $ticket_type, [ 'rsvp', 'paid' ], true ) ? $ticket_type : 'rsvp',
+					'min_attendees'  => $min_attendees,
+					'max_attendees'  => max( $min_attendees, (int) ( $_POST['max_attendees'] ?? 20 ) ),
+					// The ticket attendees are being added to, how many it gets, and how many were tried so far.
+					'ticket_id'      => 0,
+					'attendees'      => 0,
+					'attendees_done' => 0,
+					'result'         => [
+						'existing_event' => true,
+						'tickets'        => 0,
+						'attendees'      => 0,
+					],
+				];
+			},
+			function ( $generator, $run_id, &$state ) use ( $event_id ) {
+				if ( ! $state['ticket_id'] ) {
+					$ticket_ids = 'paid' === $state['ticket_type']
+						? $generator->add_paid_tickets( $event_id, 1 )
+						: $generator->add_rsvp_tickets( $event_id, 1 );
+
+					if ( ! $ticket_ids ) {
+						$this->fail_if_first( $state, __( "0 tickets added — either this event's ticket provider doesn't apply here, or ticket creation failed.", 'tec-data-generator' ) );
+
+						return true;
+					}
+
+					$state['ticket_id']      = $ticket_ids[0];
+					$state['attendees']      = wp_rand( $state['min_attendees'], $state['max_attendees'] );
+					$state['attendees_done'] = 0;
+					++$state['result']['tickets'];
+
+					return false;
+				}
+
+				$state['result']['attendees'] += count( $generator->add_attendees( $state['ticket_id'], 1, $state['attendees_done'] ) );
+				++$state['attendees_done'];
+
+				if ( $state['attendees_done'] < $state['attendees'] ) {
+					return false;
+				}
+
+				$state['ticket_id'] = 0;
+
+				return true;
+			}
+		);
+	}
+
+	/**
 	 * Chunked "Generate Series" handler. Creates series with events grouped together.
 	 */
 	public function handle_generate_series(): void {
@@ -245,9 +284,10 @@ class Ajax {
 		$min_attendees      = max( 1, (int) ( $_POST['min_attendees'] ?? 1 ) );
 		$max_attendees      = max( $min_attendees, (int) ( $_POST['max_attendees'] ?? 20 ) );
 		$ticket_type        = isset( $_POST['ticket_type'] ) ? sanitize_text_field( wp_unslash( $_POST['ticket_type'] ) ) : 'rsvp';
+		$editor             = isset( $_POST['editor'] ) ? sanitize_text_field( wp_unslash( $_POST['editor'] ) ) : '';
 
 		$this->chunked_request_handler(
-			function ( $run_id ) use ( $total, $min_attendees, $max_attendees, $ticket_type, $events_per_series ) {
+			function ( $run_id ) use ( $total, $min_attendees, $max_attendees, $ticket_type, $events_per_series, $editor ) {
 				return [
 					'total'              => $total,
 					'done'               => 0,
@@ -259,6 +299,7 @@ class Ajax {
 					'ticket_type'        => in_array( $ticket_type, [ 'rsvp', 'paid', 'none' ], true ) ? $ticket_type : 'rsvp',
 					'date_start'         => $this->post_date( 'date_start' ),
 					'date_end'           => $this->post_date( 'date_end' ),
+					'editor'             => in_array( $editor, [ 'classic', 'block' ], true ) ? $editor : '',
 				];
 			},
 			function ( $generator, $run_id, &$state, $this_run ) {
@@ -270,6 +311,7 @@ class Ajax {
 					'ticket_type'      => $state['ticket_type'],
 					'date_start'       => $state['date_start'] ?? '',
 					'date_end'         => $state['date_end'] ?? '',
+					'editor'           => $state['editor'] ?? '',
 				] );
 			}
 		);
@@ -372,9 +414,12 @@ class Ajax {
 		// push a single request past a typical request timeout the way Scenario_Job::CHUNK_SIZE did.
 		$chunk_size = min( 75, max( 1, (int) ( $_POST['chunk_size'] ?? 75 ) ) );
 
+		// Optional run filter, like `wp tec-data-generator cleanup --run=<run_id>`.
+		$run_id = $this->post_run_filter();
+
 		$cleanup   = new Cleanup();
-		$removed   = $cleanup->cleanup_batch( $chunk_size );
-		$remaining = $cleanup->count_all();
+		$removed   = $cleanup->cleanup_batch( $chunk_size, $run_id );
+		$remaining = $cleanup->count_all( $run_id );
 
 		// Stall guard: if a batch deletes nothing yet records remain, `wp_delete_post()` is
 		// failing for them (a plugin's `pre_delete_post` filter, or similar) — stop here with
@@ -394,13 +439,15 @@ class Ajax {
 			'removed_this_batch' => $removed,
 			'remaining'          => $remaining,
 			'finished'           => 0 === $remaining,
+			'run'                => $run_id,
 		] );
 	}
 
 	public function handle_status(): void {
 		$this->verify_request();
 
-		wp_send_json_success( ( new Cleanup() )->count_by_type() );
+		// Optional run filter, like `wp tec-data-generator status --run=<run_id>`.
+		wp_send_json_success( ( new Cleanup() )->count_by_type( $this->post_run_filter() ) );
 	}
 
 	public function handle_run_migration(): void {
@@ -439,69 +486,103 @@ class Ajax {
 		$this->verify_request();
 
 		$event_id = (int) ( $_POST['event_id'] ?? 0 );
-		$quantity = min( self::MAX_CHUNK_SIZE, max( 1, (int) ( $_POST['quantity'] ?? 1 ) ) );
 
 		if ( ! $event_id || ! get_post( $event_id ) ) {
 			wp_send_json_error( [ 'message' => __( 'Invalid Event ID.', 'tec-data-generator' ) ] );
 		}
 
-		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
-		$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity );
+		$options = $this->post_ticket_options();
 
-		wp_send_json_success( [ 'created' => count( $ticket_ids ), 'run_id' => $run_id ] );
+		$this->chunked_request_handler(
+			[ $this, 'addon_state' ],
+			function ( $generator, $run_id, &$state, $this_run ) use ( $event_id, $options ) {
+				$state['result']['created'] += count( $generator->add_rsvp_tickets( $event_id, $this_run, $options ) );
+			}
+		);
 	}
 
 	public function handle_add_tickets(): void {
 		$this->verify_request();
 
 		$event_id = (int) ( $_POST['event_id'] ?? 0 );
-		$quantity = min( self::MAX_CHUNK_SIZE, max( 1, (int) ( $_POST['quantity'] ?? 1 ) ) );
 
 		if ( ! $event_id || ! get_post( $event_id ) ) {
 			wp_send_json_error( [ 'message' => __( 'Invalid Event ID.', 'tec-data-generator' ) ] );
 		}
 
-		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
-		$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity );
+		$options                    = $this->post_ticket_options();
+		$options['shared_capacity'] = ! empty( $_POST['shared_capacity'] );
 
-		if ( ! $ticket_ids ) {
-			wp_send_json_error( [ 'message' => __( "0 tickets added — either this event's ticket provider is RSVP (paid tickets don't apply), or ticket creation failed. Check the site error log if you expected a paid provider here.", 'tec-data-generator' ) ] );
-		}
+		$this->chunked_request_handler(
+			[ $this, 'addon_state' ],
+			function ( $generator, $run_id, &$state, $this_run ) use ( $event_id, $options ) {
+				$created = count( $generator->add_paid_tickets( $event_id, $this_run, $options ) );
 
-		wp_send_json_success( [ 'created' => count( $ticket_ids ), 'run_id' => $run_id ] );
+				if ( ! $created ) {
+					$this->fail_if_first( $state, __( "0 tickets added — either this event's ticket provider is RSVP (paid tickets don't apply), or ticket creation failed. Check the site error log if you expected a paid provider here.", 'tec-data-generator' ) );
+				}
+
+				$state['result']['created'] += $created;
+			}
+		);
 	}
 
 	public function handle_add_attendees(): void {
 		$this->verify_request();
 
 		$ticket_id = (int) ( $_POST['ticket_id'] ?? 0 );
-		$quantity  = min( self::MAX_CHUNK_SIZE, max( 1, (int) ( $_POST['quantity'] ?? 1 ) ) );
 
 		if ( ! $ticket_id || ! get_post( $ticket_id ) ) {
 			wp_send_json_error( [ 'message' => __( 'Invalid Ticket ID.', 'tec-data-generator' ) ] );
 		}
 
-		$run_id       = Data::new_run_id();
-		$generator    = new Generator( $run_id );
-		$attendee_ids = $generator->add_attendees( $ticket_id, $quantity );
-
-		wp_send_json_success( [ 'created' => count( $attendee_ids ), 'run_id' => $run_id ] );
+		$this->chunked_request_handler(
+			[ $this, 'addon_state' ],
+			function ( $generator, $run_id, &$state, $this_run ) use ( $ticket_id ) {
+				$state['result']['created'] += count( $generator->add_attendees( $ticket_id, $this_run, $state['done'] ) );
+			}
+		);
 	}
 
 	/**
-	 * Shared chunked-request handler: manages transient state across requests,
-	 * chunks work, and sends progress responses. Eliminates duplication across
-	 * handle_generate, handle_generate_events, handle_generate_tickets.
+	 * Initial state of the "Add to existing content" handlers.
 	 *
-	 * @param callable $get_state Callback: (run_id) => initial state if state doesn't exist.
-	 * @param callable $process_chunk Callback: (generator, run_id, state) => void (mutates state in-place).
+	 * @return array<string,mixed>
+	 */
+	private function addon_state(): array {
+		return [
+			'total'  => max( 1, (int) ( $_POST['quantity'] ?? 1 ) ),
+			'done'   => 0,
+			'result' => [ 'created' => 0 ],
+		];
+	}
+
+	/**
+	 * Stops a run whose very first ticket couldn't be made: the rest wouldn't either.
+	 *
+	 * @param array<string,mixed> $state
+	 *
+	 * @throws \Exception When nothing has been made yet.
+	 */
+	private function fail_if_first( array $state, string $message ): void {
+		if ( 0 === $state['done'] ) {
+			throw new \Exception( $message );
+		}
+	}
+
+	/**
+	 * Shared chunked-request handler: manages transient state across requests, chunks work, and sends
+	 * progress responses. Every generating handler goes through it, so each request stops after the step
+	 * that crosses TIME_BUDGET and the browser sends the next one.
+	 *
+	 * @param callable $get_state     Callback: (run_id) => initial state if state doesn't exist. It sets `total`
+	 *                                and `done`; anything under `result` is added to every response.
+	 * @param callable $process_chunk Callback: (generator, run_id, state, count) => bool|void (mutates state
+	 *                                in-place). Returns false when its unit needs another step to finish.
 	 *
 	 * @return void Sends JSON response directly via wp_send_json_success/error.
 	 */
 	private function chunked_request_handler( callable $get_state, callable $process_chunk ): void {
-		$total      = max( 1, (int) ( $_POST['total'] ?? 0 ) );
 		$chunk_size = min( self::MAX_CHUNK_SIZE, max( 1, (int) ( $_POST['chunk_size'] ?? 75 ) ) );
 		$run_id     = isset( $_POST['run_id'] ) ? sanitize_text_field( wp_unslash( $_POST['run_id'] ) ) : '';
 		$state      = $run_id ? get_transient( self::TRANSIENT_PREFIX . $run_id ) : false;
@@ -511,29 +592,68 @@ class Ajax {
 			$state  = $get_state( $run_id );
 		}
 
-		$remaining = max( 0, $state['total'] - $state['done'] );
-		$this_run  = min( $chunk_size, $remaining );
-
-		if ( $this_run > 0 ) {
+		if ( $state['done'] < $state['total'] ) {
 			$generator = new Generator( $run_id );
+			$deadline  = microtime( true ) + self::TIME_BUDGET;
 
 			try {
-				$process_chunk( $generator, $run_id, $state, $this_run );
+				// One unit at a time, so the request can stop once the time budget is used. The performance
+				// guards wrap the whole loop, so the object cache is flushed once per request.
+				$generator->run_with_performance_guards( static function () use ( $generator, $run_id, $chunk_size, $deadline, $process_chunk, &$state ) {
+					for ( $i = 0; $i < $chunk_size && $state['done'] < $state['total']; $i++ ) {
+						if ( false !== $process_chunk( $generator, $run_id, $state, 1 ) ) {
+							++$state['done'];
+						}
+
+						if ( microtime( true ) >= $deadline ) {
+							break;
+						}
+					}
+				} );
 			} catch ( \Exception $e ) {
 				wp_send_json_error( [ 'message' => $e->getMessage() ] );
 			}
-
-			$state['done'] += $this_run;
 		}
 
 		set_transient( self::TRANSIENT_PREFIX . $run_id, $state, HOUR_IN_SECONDS );
 
-		wp_send_json_success( [
+		wp_send_json_success( array_merge( $state['result'] ?? [], [
 			'run_id'   => $run_id,
 			'done'     => $state['done'],
 			'total'    => $state['total'],
 			'finished' => $state['done'] >= $state['total'],
-		] );
+		] ) );
+	}
+
+	/**
+	 * Capacity options for `add-rsvp` / `add-tickets`, read the way the CLI's `parse_ticket_options()` reads
+	 * its flags: capacity and stock only when given, so the Generator's defaults apply otherwise.
+	 *
+	 * @return array{capacity?:int,stock?:int,unlimited_capacity?:bool}
+	 */
+	private function post_ticket_options(): array {
+		if ( ! empty( $_POST['unlimited_capacity'] ) ) {
+			return [ 'unlimited_capacity' => true ];
+		}
+
+		$options = [];
+
+		foreach ( [ 'capacity', 'stock' ] as $key ) {
+			if ( isset( $_POST[ $key ] ) && '' !== $_POST[ $key ] ) {
+				$options[ $key ] = max( 0, (int) $_POST[ $key ] );
+			}
+		}
+
+		return $options;
+	}
+
+	/**
+	 * The run ID to filter by, null for every run.
+	 */
+	private function post_run_filter(): ?string {
+		$run_id = isset( $_POST['run'] ) ? sanitize_text_field( wp_unslash( $_POST['run'] ) ) : '';
+
+		return '' !== $run_id ? $run_id : null;
 	}
 
 	private function post_date( string $key ): string {
