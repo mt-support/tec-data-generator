@@ -50,13 +50,17 @@ class Data {
 	/**
 	 * Fixed, real city/street combinations (not randomly generated) — ported directly from the
 	 * source repo, since this data was already hardcoded there, not Faker output.
+	 *
+	 * `state` is the two-letter code, because that's what the venue form's US state dropdown
+	 * saves (`_VenueState` / `_VenueStateProvince` = `IL`, not `Illinois`); `state_name` is only
+	 * used in the generated description.
 	 */
 	const VENUE_ADDRESSES = [
-		[ 'address' => '155 Broadway', 'city' => 'New York City', 'state' => 'New York', 'country' => 'United States' ],
-		[ 'address' => '200 W Madison St', 'city' => 'Chicago', 'state' => 'Illinois', 'country' => 'United States' ],
-		[ 'address' => '1750 Sunset Blvd', 'city' => 'Los Angeles', 'state' => 'California', 'country' => 'United States' ],
-		[ 'address' => '9000 Wilshire Blvd', 'city' => 'Beverly Hills', 'state' => 'California', 'country' => 'United States' ],
-		[ 'address' => '1500 Lombard St', 'city' => 'San Francisco', 'state' => 'California', 'country' => 'United States' ],
+		[ 'address' => '155 Broadway', 'city' => 'New York City', 'state' => 'NY', 'state_name' => 'New York', 'zip' => '10006', 'country' => 'United States' ],
+		[ 'address' => '200 W Madison St', 'city' => 'Chicago', 'state' => 'IL', 'state_name' => 'Illinois', 'zip' => '60606', 'country' => 'United States' ],
+		[ 'address' => '1750 Sunset Blvd', 'city' => 'Los Angeles', 'state' => 'CA', 'state_name' => 'California', 'zip' => '90026', 'country' => 'United States' ],
+		[ 'address' => '9000 Wilshire Blvd', 'city' => 'Beverly Hills', 'state' => 'CA', 'state_name' => 'California', 'zip' => '90211', 'country' => 'United States' ],
+		[ 'address' => '1500 Lombard St', 'city' => 'San Francisco', 'state' => 'CA', 'state_name' => 'California', 'zip' => '94123', 'country' => 'United States' ],
 	];
 
 	/**
@@ -164,7 +168,7 @@ class Data {
 	}
 
 	/**
-	 * @return array{name:string,address:string,city:string,state:string,country:string,phone:string,website:string,description:string}
+	 * @return array{name:string,address:string,city:string,state:string,zip:string,country:string,phone:string,website:string,description:string}
 	 */
 	public static function random_venue(): array {
 		$suffix  = self::VENUE_NAME_SUFFIXES[ array_rand( self::VENUE_NAME_SUFFIXES ) ];
@@ -178,10 +182,11 @@ class Data {
 			'address'     => $address['address'],
 			'city'        => $address['city'],
 			'state'       => $address['state'],
+			'zip'         => $address['zip'],
 			'country'     => $address['country'],
 			'phone'       => self::random_phone(),
 			'website'     => "https://{$host}",
-			'description' => "{$name} is a multi-purpose space in {$address['city']}, {$address['state']}, hosting events of every size.",
+			'description' => "{$name} is a multi-purpose space in {$address['city']}, {$address['state_name']}, hosting events of every size.",
 		];
 	}
 

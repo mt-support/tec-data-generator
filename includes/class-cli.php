@@ -83,7 +83,7 @@ class CLI {
 		$batch_size    = max( 1, (int) ( $assoc_args['batch-size'] ?? 100 ) );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'min_attendees'   => $min_attendees,
 			'max_attendees'   => $max_attendees,
@@ -171,7 +171,7 @@ class CLI {
 		$batch_size = max( 1, (int) ( $assoc_args['batch-size'] ?? 100 ) );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'ticket_type'     => 'none',
 			'container'       => $assoc_args['container'] ?? 'event',
@@ -302,7 +302,7 @@ class CLI {
 		$max_attendees = max( $min_attendees, (int) ( $assoc_args['max-attendees'] ?? 20 ) );
 		$ticket_type   = $assoc_args['ticket-type'] ?? 'rsvp';
 		$run_id        = Data::new_run_id();
-		$generator     = new Generator( $run_id );
+		$generator     = $this->make_generator( $run_id );
 
 		if ( 'paid' !== $ticket_type ) {
 			$this->log_rsvp_version();
@@ -421,6 +421,14 @@ class CLI {
 	 * [--end-date=<date>]
 	 * : Latest date/time generated events can fall on. Defaults to two weeks after the start date.
 	 *
+	 * [--editor=<editor>]
+	 * : Editor of the events in each series: classic or block. Defaults to the editor events open in on this site. Series themselves only have the classic editor.
+	 * ---
+	 * options:
+	 *   - classic
+	 *   - block
+	 * ---
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp tec-data-generator generate-series --count=5 --events-per-series=5
@@ -440,7 +448,7 @@ class CLI {
 		$max_attendees      = max( $min_attendees, (int) ( $assoc_args['max-attendees'] ?? 20 ) );
 		$ticket_type        = $assoc_args['ticket-type'] ?? 'rsvp';
 		$run_id             = Data::new_run_id();
-		$generator          = new Generator( $run_id );
+		$generator          = $this->make_generator( $run_id );
 
 		$options = [
 			'min_attendees'    => $min_attendees,
@@ -450,6 +458,7 @@ class CLI {
 			'ticket_type'      => $ticket_type,
 			'date_start'       => $assoc_args['start-date'] ?? '',
 			'date_end'         => $assoc_args['end-date'] ?? '',
+			'editor'           => $assoc_args['editor'] ?? '',
 		];
 
 		$this->log_rsvp_version();
@@ -558,7 +567,7 @@ class CLI {
 		\WP_CLI::log( "  orphan rate:              {$preset['orphan_min']}%-{$preset['orphan_max']}% -> {$orphan_rate}%" );
 
 		$run_id    = Data::new_run_id();
-		$generator = new Generator( $run_id );
+		$generator = $this->make_generator( $run_id );
 		$options   = [
 			'min_attendees'      => $min_attendees,
 			'max_attendees'      => $max_attendees,
@@ -622,7 +631,7 @@ class CLI {
 	 * : Capacity per ticket. Defaults to a random value between 20 and 200.
 	 *
 	 * [--stock=<number>]
-	 * : Stock per ticket. Defaults to the same value as capacity.
+	 * : Stock per ticket, V1 RSVP only (the V2 RSVP editor has no stock field). Defaults to the same value as capacity.
 	 *
 	 * [--unlimited-capacity]
 	 * : Give each ticket unlimited capacity/stock instead of a fixed number.
@@ -649,7 +658,7 @@ class CLI {
 		$this->log_rsvp_version();
 
 		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
+		$generator  = $this->make_generator( $run_id );
 		$ticket_ids = $generator->add_rsvp_tickets( $event_id, $quantity, $options );
 
 		\WP_CLI::success( 'Added ' . count( $ticket_ids ) . " RSVP ticket(s) to event {$event_id} (run: {$run_id})." );
@@ -680,7 +689,7 @@ class CLI {
 	 * : Give each ticket unlimited capacity/stock instead of a fixed number.
 	 *
 	 * [--shared-capacity]
-	 * : Make the ticket share capacity with other tickets on the same event (global stock mode).
+	 * : Make the ticket share capacity with other tickets on the same event (global stock mode). --capacity then sets the event's shared capacity, only when the event doesn't share one yet.
 	 *
 	 * ## EXAMPLES
 	 *
@@ -702,7 +711,7 @@ class CLI {
 		$options['shared_capacity'] = isset( $assoc_args['shared-capacity'] );
 
 		$run_id     = Data::new_run_id();
-		$generator  = new Generator( $run_id );
+		$generator  = $this->make_generator( $run_id );
 		$ticket_ids = $generator->add_paid_tickets( $event_id, $quantity, $options );
 
 		if ( ! $ticket_ids ) {
@@ -743,7 +752,7 @@ class CLI {
 		$quantity = max( 1, (int) ( $assoc_args['quantity'] ?? 1 ) );
 
 		$run_id       = Data::new_run_id();
-		$generator    = new Generator( $run_id );
+		$generator    = $this->make_generator( $run_id );
 		$attendee_ids = $generator->add_attendees( $ticket_id, $quantity );
 
 		\WP_CLI::success( 'Added ' . count( $attendee_ids ) . " attendee(s) to ticket {$ticket_id} (run: {$run_id})." );
@@ -796,6 +805,20 @@ class CLI {
 	}
 
 	/**
+	 * A Generator for this run, warning when there's no `--user` (the Generator then authors
+	 * records as the first administrator, see Generator::ensure_author()).
+	 */
+	private function make_generator( string $run_id ): Generator {
+		$admin_id = Generator::ensure_author();
+
+		if ( $admin_id ) {
+			\WP_CLI::warning( "No --user given: generated records are authored by the first administrator (user {$admin_id}). Pass --user=<id|login> to choose another author." );
+		}
+
+		return new Generator( $run_id );
+	}
+
+	/**
 	 * Logs which RSVP shape this run writes. It follows the site's active RSVP version, so on a
 	 * site that has completed the rsvp-to-tc migration the data is V2 and has nothing left to
 	 * migrate — QA testing the migration needs to `revert` first.
@@ -808,6 +831,70 @@ class CLI {
 		}
 
 		\WP_CLI::log( 'RSVP V1 is active: generating legacy V1 RSVP tickets/attendees.' );
+	}
+
+	/**
+	 * Shows what the admin page's status blocks show: the related plugins, the active RSVP version, the
+	 * rsvp-to-tc migration status, and how many records this tool has generated.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--run=<run_id>]
+	 * : Only count the records of a specific run ID.
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tec-data-generator status
+	 *     wp tec-data-generator status --run=run_20260715_153000_ab12cd
+	 *     wp tec-data-generator status --format=json
+	 *
+	 * @when after_wp_load
+	 */
+	public function status( $args, $assoc_args ) {
+		$run_id    = $assoc_args['run'] ?? null;
+		$format    = $assoc_args['format'] ?? 'table';
+		$plugins   = Plugin_Availability::get_statuses();
+		$migration = new Migration();
+		$counts    = ( new Cleanup() )->count_by_type( $run_id );
+		$rsvp      = Plugin_Availability::has_rsvp_v2() ? 'v2' : 'v1';
+
+		if ( 'json' === $format ) {
+			\WP_CLI::line( (string) wp_json_encode( [
+				'plugins'      => $plugins,
+				'rsvp_version' => $rsvp,
+				'migration'    => [
+					'label'      => $migration->get_status_label(),
+					'can_run'    => $migration->can_run(),
+					'can_revert' => $migration->can_revert(),
+				],
+				'run'          => $run_id,
+				'generated'    => $counts,
+			] ) );
+
+			return;
+		}
+
+		\WP_CLI\Utils\format_items( 'table', $plugins, [ 'name', 'status_label', 'version' ] );
+		\WP_CLI::log( 'RSVP version: ' . strtoupper( $rsvp ) );
+		\WP_CLI::log( 'rsvp-to-tc migration: ' . $migration->get_status_label() );
+		\WP_CLI::log( 'Generated records (run filter: ' . ( $run_id ?: 'all' ) . '):' );
+
+		$rows = [];
+
+		foreach ( $counts as $kind => $count ) {
+			$rows[] = [ 'kind' => $kind, 'count' => $count ];
+		}
+
+		\WP_CLI\Utils\format_items( 'table', $rows, [ 'kind', 'count' ] );
 	}
 
 	/**

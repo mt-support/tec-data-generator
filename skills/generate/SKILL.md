@@ -35,6 +35,8 @@ wp tec-data-generator generate --count=50 --event-types=virtual --ticket-type=pa
 - Always smoke-test small (`--count=30`) before thousands.
 - RSVP output follows the site's RSVP version (V1 before `rsvp-to-tc`, V2 Tickets Commerce after); `paid` reuses the add-tickets provider path.
 - Everything created is tagged `_tec_data_generator_generated` + run ID.
+- Pass `--user=<admin>` to choose the author. Without it, records are authored
+  by the first administrator and WP-CLI logs a warning.
 - No Composer, no Faker, no build step.
 
 ## Verify

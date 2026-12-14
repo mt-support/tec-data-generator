@@ -29,6 +29,13 @@ class Cleanup {
 	];
 
 	/**
+	 * WooCommerce's order post types, left to `delete_wc_orders()`.
+	 *
+	 * @var string[]
+	 */
+	const WC_ORDER_POST_TYPES = [ 'shop_order', 'shop_order_placehold', 'shop_order_refund' ];
+
+	/**
 	 * Admin stats labels, keyed by the post kind Generator::tag_generated() records.
 	 *
 	 * @var array<string,string>
@@ -39,6 +46,7 @@ class Cleanup {
 		'post'           => 'post',
 		'series'         => 'series',
 		'ticket'         => 'ticket',
+		'paid_ticket'    => 'paid ticket',
 		'attendee'       => 'attendee',
 		'venue'          => 'venue',
 		'organizer'      => 'organizer',
@@ -67,6 +75,7 @@ class Cleanup {
 			foreach ( $ids as $id ) {
 				if ( wp_delete_post( $id, true ) ) {
 					$removed++;
+					$this->delete_orphan_post_meta( $id );
 				}
 			}
 		}
@@ -75,14 +84,18 @@ class Cleanup {
 			// WP_Query's post_type => 'any' silently excludes post types registered with
 			// exclude_from_search = true (e.g. ticket CPTs like tec_tc_ticket) — enumerate every
 			// registered post type explicitly instead, so paid tickets of any provider are found.
-			$catch_all_types = array_values( array_diff( get_post_types( [], 'names' ), self::POST_TYPES_IN_DELETE_ORDER ) );
-			$ids             = $this->query_ids( $catch_all_types, $limit - $removed, $run_id );
+			$ids = $this->query_ids( $this->catch_all_post_types(), $limit - $removed, $run_id );
 
 			foreach ( $ids as $id ) {
 				if ( wp_delete_post( $id, true ) ) {
 					$removed++;
+					$this->delete_orphan_post_meta( $id );
 				}
 			}
+		}
+
+		if ( $removed < $limit ) {
+			$removed += $this->delete_wc_orders( $limit - $removed, $run_id );
 		}
 
 		$this->restore_rsvp_stock_adjustment_on_delete();
@@ -138,6 +151,7 @@ class Cleanup {
 
 			if ( wp_delete_post( $post_id, true ) ) {
 				$removed++;
+				$this->delete_orphan_post_meta( (int) $post_id );
 			}
 		}
 
@@ -157,10 +171,121 @@ class Cleanup {
 		// WP_Query's post_type => 'any' silently excludes post types registered with
 		// exclude_from_search = true (e.g. ticket CPTs like tec_tc_ticket) — enumerate every
 		// registered post type explicitly instead, so paid tickets of any provider are counted.
-		$catch_all_types = array_values( array_diff( get_post_types( [], 'names' ), self::POST_TYPES_IN_DELETE_ORDER ) );
-		$total          += $this->count_type( $catch_all_types, $run_id );
+		$total += $this->count_type( $this->catch_all_post_types(), $run_id );
+		$total += count( $this->query_wc_order_ids( -1, $run_id ) );
 
 		return $total;
+	}
+
+	/**
+	 * Every registered post type not already deleted in order, minus WooCommerce's order types:
+	 * orders are deleted through WooCommerce (`delete_wc_orders()`), which works whether orders
+	 * live in posts or in the HPOS tables. A `shop_order_placehold` post is only a stub for an
+	 * HPOS order and goes away with it.
+	 *
+	 * @return string[]
+	 */
+	private function catch_all_post_types(): array {
+		return array_values( array_diff(
+			get_post_types( [], 'names' ),
+			self::POST_TYPES_IN_DELETE_ORDER,
+			self::WC_ORDER_POST_TYPES
+		) );
+	}
+
+	/**
+	 * Deletes up to $limit generated WooCommerce orders (the orders behind generated WooCommerce
+	 * attendees, tagged by `Generator::tag_wc_order()`).
+	 *
+	 * @return int Number of orders deleted.
+	 */
+	private function delete_wc_orders( int $limit, ?string $run_id ): int {
+		$removed = 0;
+
+		foreach ( $this->query_wc_order_ids( $limit, $run_id ) as $order_id ) {
+			$order = wc_get_order( $order_id );
+
+			if ( ! $order || ! $this->is_generated_wc_order( $order, $run_id ) ) {
+				continue;
+			}
+
+			if ( $order->delete( true ) ) {
+				$removed++;
+				$this->delete_orphan_post_meta( $order_id );
+			}
+		}
+
+		return $removed;
+	}
+
+	/**
+	 * Whether an order carries the generated marker (and the run ID, when cleaning up one run). Checked on
+	 * each order right before it's deleted, so a query that returns the wrong orders can't delete real ones.
+	 *
+	 * @param \WC_Abstract_Order $order
+	 */
+	private function is_generated_wc_order( $order, ?string $run_id ): bool {
+		if ( '1' !== (string) $order->get_meta( Data::GENERATED_META_KEY ) ) {
+			return false;
+		}
+
+		return ! $run_id || $run_id === (string) $order->get_meta( Data::RUN_ID_META_KEY );
+	}
+
+	/**
+	 * Removes post meta still stored on a deleted post's ID, only once no post row is left, so
+	 * nothing still in use is touched. Two cases leave such rows behind, both also for records made
+	 * in wp-admin:
+	 *
+	 * - With HPOS on, deleting an order removes its `shop_order_placehold` post but leaves the
+	 *   `_billing_*` / `_shipping_*` post meta on that ID (WooCommerce 11.3).
+	 * - Events Calendar Pro writes `_tribe_blocks_recurrence_rules` / `_exclusions` back onto a
+	 *   recurring event's ID while it is being deleted (Events Calendar Pro 7.8).
+	 */
+	private function delete_orphan_post_meta( int $post_id ): void {
+		global $wpdb;
+
+		if ( get_post( $post_id ) ) {
+			return;
+		}
+
+		$wpdb->delete( $wpdb->postmeta, [ 'post_id' => $post_id ], [ '%d' ] );
+	}
+
+	/**
+	 * IDs of generated WooCommerce orders. With HPOS on, through `wc_get_orders()`, since `get_posts()`
+	 * can't see orders in the HPOS tables. With HPOS off, orders are posts and `get_posts()` finds them:
+	 * there, `wc_get_orders()` ignores `meta_query` and returns every order on the site.
+	 *
+	 * @param int $limit -1 for all.
+	 *
+	 * @return int[]
+	 */
+	private function query_wc_order_ids( int $limit, ?string $run_id ): array {
+		if ( ! function_exists( 'wc_get_orders' ) ) {
+			return [];
+		}
+
+		if ( ! $this->wc_orders_use_hpos() ) {
+			return array_map( 'intval', $this->query_ids( 'shop_order', $limit, $run_id ) );
+		}
+
+		return array_map( 'intval', wc_get_orders( [
+			'limit'      => $limit,
+			'status'     => 'any',
+			'type'       => 'shop_order',
+			'return'     => 'ids',
+			'meta_query' => $this->meta_query( $run_id ),
+		] ) );
+	}
+
+	/**
+	 * Whether WooCommerce keeps its orders in the HPOS tables rather than in posts.
+	 */
+	private function wc_orders_use_hpos(): bool {
+		$order_util = '\Automattic\WooCommerce\Utilities\OrderUtil';
+
+		return class_exists( $order_util ) && $order_util::custom_orders_table_usage_is_enabled();
 	}
 
 	/**
@@ -189,7 +314,9 @@ class Cleanup {
 	private function query_ids( $post_type, int $limit, ?string $run_id ): array {
 		return get_posts( [
 			'post_type'        => $post_type,
-			'post_status'      => 'any',
+			// 'any' skips trashed posts. Events Calendar Pro trashes a recurring event's automatic
+			// series when the event is deleted, and a QA tester may trash generated posts by hand.
+			'post_status'      => [ 'any', 'trash' ],
 			'posts_per_page'   => $limit,
 			'fields'           => 'ids',
 			'meta_query'       => $this->meta_query( $run_id ),
@@ -200,6 +327,11 @@ class Cleanup {
 			// Keep TEC Custom Tables from swapping tribe_events results for provisional
 			// occurrence IDs (no wp_posts row, so wp_delete_post() fails on them forever).
 			'tec_events_ignore' => true,
+			// Keep TEC from hiding past events. Outside wp-admin (WP-CLI, Action Scheduler),
+			// `Tribe__Events__Query::parse_query()` adds `_EventEndDate >= now` to every
+			// tribe_events query; `suppress_filters` doesn't stop it, this flag does. Without
+			// it, cleanup missed every past generated event and still reported success.
+			'tribe_suppress_query_filters' => true,
 		] );
 	}
 
@@ -219,13 +351,14 @@ class Cleanup {
 
 		$query = new \WP_Query( [
 			'post_type'        => $post_type,
-			'post_status'      => 'any',
+			'post_status'      => [ 'any', 'trash' ],
 			'posts_per_page'   => 1,
 			'fields'           => 'ids',
 			'meta_query'       => $meta_query,
 			'suppress_filters' => true,
-			// Same as query_ids(): count real rows, not provisional occurrence IDs.
+			// Same as query_ids(): count real rows, not provisional occurrence IDs, past events included.
 			'tec_events_ignore' => true,
+			'tribe_suppress_query_filters' => true,
 		] );
 
 		return (int) $query->found_posts;
